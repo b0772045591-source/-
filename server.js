@@ -3,7 +3,7 @@ import { YemotRouter } from 'yemot-router2';
 
 const { GEMINI_API_KEY, LINE_SECRET, ALLOWED_PHONES = '' } = process.env;
 // המודל הראשון הוא ברירת המחדל. הבאים בתור משמשים אם הוא עמוס או שהמכסה שלו נגמרה
-const MODELS = (process.env.GEMINI_MODELS || 'gemini-3.5-flash-lite,gemini-3.8-flash')
+const MODELS = (process.env.GEMINI_MODELS || 'gemini-3.5-flash-lite,gemini-3.8-flash,gemini-3.1-flash-lite')
     .split(',').map((m) => m.trim()).filter(Boolean);
 const PORT = process.env.PORT || 3000;
 const ANSWER_TIMEOUT_MS = Number(process.env.ANSWER_TIMEOUT_MS) || 20_000;
@@ -51,6 +51,7 @@ const AUDIO_NOTE = 'השאלה האחרונה מצורפת כהקלטה. החז�
 async function askModel (model, history, timeoutMs) {
     const audio = history.at(-1).audio;
     const generationConfig = { maxOutputTokens: 2000 };
+    if (!model.includes('lite')) generationConfig.thinkingConfig = { thinkingLevel: 'low' };
     if (audio) {
         generationConfig.responseMimeType = 'application/json';
         generationConfig.responseSchema = {
@@ -84,15 +85,38 @@ async function askModel (model, history, timeoutMs) {
     return { heard: heard.trim(), answer: answer.trim() };
 }
 
-async function ask (history) {
-    for (const model of MODELS) {
-        try {
-            return await askModel(model, history, ANSWER_TIMEOUT_MS / MODELS.length);
-        } catch (error) {
-            console.error(`שגיאה מ-${model}:`, error.message);
-        }
-    }
-    return null;
+// פונה למודל הראשון. אם הוא נכשל או מתעכב, מצרף את הבא בתור, והתשובה הראשונה קובעת
+const HEDGE_MS = Number(process.env.HEDGE_MS) || 3500;
+
+function ask (history) {
+    return new Promise((resolve) => {
+        const deadline = Date.now() + ANSWER_TIMEOUT_MS;
+        let next = 0;
+        let running = 0;
+        let done = false;
+        let timer;
+        const finish = (reply) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            resolve(reply);
+        };
+        const start = () => {
+            clearTimeout(timer);
+            if (done || next >= MODELS.length) return;
+            const model = MODELS[next++];
+            running++;
+            timer = setTimeout(start, HEDGE_MS);
+            askModel(model, history, Math.max(1000, deadline - Date.now())).then(finish, (error) => {
+                running--;
+                if (done) return;
+                console.error(`שגיאה מ-${model}:`, error.message);
+                if (next < MODELS.length) start();
+                else if (!running) finish(null);
+            });
+        };
+        start();
+    });
 }
 
 // קול של גוגל. התשובה מוקראת לקובץ, עולה לימות ומושמעת. אם משהו נכשל, ימות מקריאה את הטקסט
