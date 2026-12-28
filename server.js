@@ -123,4 +123,11 @@ const app = express();
 app.use(express.urlencoded({ extended: true }));
 app.get('/health', (req, res) => res.send('ok'));
 app.use(`/yemot/${encodeURIComponent(LINE_SECRET)}`, router.asExpressRouter);
-app.listen(PORT, () => console.log(`השרת פועל בפורט ${PORT}, מודלים: ${MODELS.join(', ')}`));
+app.listen(PORT, async () => {
+    console.log(`השרת פועל בפורט ${PORT}, מודלים: ${MODELS.join(', ')}`);
+    if (!GEMINI_API_KEY) return;
+    // בדיקה קצרה בהפעלה, כדי שתקלה במפתח תופיע ביומן עוד לפני השיחה הראשונה
+    const start = Date.now();
+    const answer = await ask([{ role: 'user', text: 'בדיקת קו. אמור במשפט אחד קצר שהקו פועל' }]);
+    console.log(answer ? `בדיקת Gemini הצליחה תוך ${Date.now() - start} אלפיות שנייה: ${answer}` : 'בדיקת Gemini נכשלה');
+});
