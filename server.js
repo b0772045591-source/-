@@ -266,7 +266,7 @@ async function yemotToken () {
 
 const yemotUrl = async (command, params) => `${YEMOT_API}/${command}?${new URLSearchParams({ token: await yemotToken(), ...params })}`;
 
-// בודק את הגישה לימות. בלי גישה תקינה הקו ממשיך לעבוד עם זיהוי הדיבור וההקראה של ימות
+// בודק את הגישה לימות. בלי גישה תקינה הקו מודיע על תקלה, ולא עובר לזיהוי הדיבור של ימות
 async function checkYemot () {
     if (!YEMOT_TOKEN) return;
     try {
@@ -442,6 +442,8 @@ router.all('/', async (call) => {
     }
 
     if (YEMOT_TOKEN && !yemotReady) await checkYemot();
+    // כשהוגדר YEMOT_TOKEN לא משתמשים לעולם בזיהוי הדיבור של ימות, כי הוא מחייב יחידות
+    if (YEMOT_TOKEN && !yemotReady) return call.id_list_message(toMessages('יש תקלה זמנית בקו. נסו שוב מאוחר יותר'));
     const recording = yemotReady;
     if (handsFree && String(call.extension).replace(/^\/+|\/+$/g, '') === LINE_EXT) {
         try {
