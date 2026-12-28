@@ -1,9 +1,10 @@
 import express from 'express';
-import Anthropic from '@anthropic-ai/sdk';
 import { YemotRouter } from 'yemot-router2';
 
-const { ANTHROPIC_API_KEY, LINE_SECRET, ALLOWED_PHONES = '' } = process.env;
-const MODEL = process.env.CLAUDE_MODEL || 'claude-haiku-5-5';
+const { GEMINI_API_KEY, LINE_SECRET, ALLOWED_PHONES = '' } = process.env;
+// המודל הראשון הוא ברירת המחדל. הבאים בתור משמשים אם הוא עמוס או שהמכסה שלו נגמרה
+const MODELS = (process.env.GEMINI_MODELS || 'gemini-3.5-flash-lite,gemini-3.8-flash')
+    .split(',').map((m) => m.trim()).filter(Boolean);
 const PORT = process.env.PORT || 3000;
 const ANSWER_TIMEOUT_MS = Number(process.env.ANSWER_TIMEOUT_MS) || 20_000;
 const MAX_HISTORY = 20;
@@ -11,19 +12,19 @@ const MAX_HISTORY = 20;
 const digits = (s) => String(s).replace(/\D/g, '');
 const allowed = new Set(ALLOWED_PHONES.split(',').map(digits).filter(Boolean));
 
-if (!ANTHROPIC_API_KEY || !LINE_SECRET || !allowed.size) {
-    console.error('חסרים משתני סביבה: ANTHROPIC_API_KEY, LINE_SECRET, ALLOWED_PHONES');
+const missing = [!LINE_SECRET && 'LINE_SECRET', !allowed.size && 'ALLOWED_PHONES'].filter(Boolean);
+if (missing.length) {
+    console.error('חסרים משתני סביבה:', missing.join(', '));
     process.exit(1);
 }
+if (!GEMINI_API_KEY) console.warn('חסר GEMINI_API_KEY. השרת פועל, אבל לא יוכל לענות על שאלות');
 
 // אפשר לשנות כאן את אופי התשובות
-const SYSTEM = `אתה Claude, עוזר קולי בשיחת טלפון בעברית. השאלות מגיעות מזיהוי דיבור וייתכנו בהן שגיאות.
+const SYSTEM = `אתה עוזר קולי בשיחת טלפון בעברית. השאלות מגיעות מזיהוי דיבור וייתכנו בהן שגיאות.
 ענה בקצרה, עד ארבעה משפטים, במשפטים קצרים ופשוטים שנוח לשמוע.
 בלי רשימות, סימני עיצוב, קישורים, אימוג'י או ראשי תיבות.
 המאזינים שומרי תורה ומצוות. דבר בשפה נקייה ומכובדת, אל תפסוק הלכה והפנה לרב מוסמך.
 אין לך גישה לאינטרנט או לשעון. אם אינך יודע, אמור זאת ואל תמציא.`;
-
-const client = new Anthropic({ apiKey: ANTHROPIC_API_KEY });
 
 // ימות משתמשת בנקודה, מקף, גרשיים ועוד כתווי בקרה, ולכן מנקים אותם ומפצלים למשפטים
 export function toMessages (text) {
@@ -38,12 +39,36 @@ export function toMessages (text) {
     return (parts.length ? parts : ['לא התקבלה תשובה']).map((data) => ({ type: 'text', data }));
 }
 
+const API = process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta';
+
+async function askModel (model, history, timeoutMs) {
+    const res = await fetch(`${API}/models/${model}:generateContent`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_API_KEY },
+        body: JSON.stringify({
+            systemInstruction: { parts: [{ text: SYSTEM }] },
+            contents: history.map(({ role, text }) => ({ role, parts: [{ text }] })),
+            generationConfig: { maxOutputTokens: 2000 }
+        }),
+        signal: AbortSignal.timeout(timeoutMs)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`${res.status} ${data.error?.message ?? ''}`);
+    const parts = data.candidates?.[0]?.content?.parts ?? [];
+    const answer = parts.filter((p) => p.text && !p.thought).map((p) => p.text).join(' ').trim();
+    if (!answer) throw new Error(`תשובה ריקה (${data.candidates?.[0]?.finishReason ?? data.promptFeedback?.blockReason ?? 'ללא סיבה'})`);
+    return answer;
+}
+
 async function ask (history) {
-    const res = await client.messages.create(
-        { model: MODEL, max_tokens: 1500, system: SYSTEM, messages: history },
-        { signal: AbortSignal.timeout(ANSWER_TIMEOUT_MS), maxRetries: 1 }
-    );
-    return res.content.filter((b) => b.type === 'text').map((b) => b.text).join(' ').trim();
+    for (const model of MODELS) {
+        try {
+            return await askModel(model, history, ANSWER_TIMEOUT_MS / MODELS.length);
+        } catch (error) {
+            console.error(`שגיאה מ-${model}:`, error.message);
+        }
+    }
+    return '';
 }
 
 const router = YemotRouter({
@@ -57,6 +82,10 @@ const router = YemotRouter({
 router.all('/', async (call) => {
     if (!allowed.has(digits(call.phone))) {
         return call.id_list_message(toMessages('המספר שלך אינו מורשה בקו זה'));
+    }
+
+    if (!GEMINI_API_KEY) {
+        return call.id_list_message(toMessages('הקו מחובר אבל עדיין חסר מפתח בשרת'));
     }
 
     let history = [];
@@ -79,18 +108,13 @@ router.all('/', async (call) => {
             continue;
         }
 
-        const next = [...history, { role: 'user', content: said }];
-        let answer = '';
-        try {
-            answer = await ask(next);
-        } catch (error) {
-            console.error('שגיאה מ-Claude:', error.status ?? '', error.message);
-        }
+        const next = [...history, { role: 'user', text: said }];
+        const answer = await ask(next);
         if (!answer) {
             prompt = toMessages('לא הצלחתי לענות. נסו לשאול שוב');
             continue;
         }
-        history = [...next, { role: 'assistant', content: answer }].slice(-MAX_HISTORY);
+        history = [...next, { role: 'model', text: answer }].slice(-MAX_HISTORY);
         prompt = [...toMessages(answer), ...toMessages('אפשר להמשיך לשאול')];
     }
 });
@@ -99,4 +123,4 @@ const app = express();
 app.use(express.urlencoded({ extended: true }));
 app.get('/health', (req, res) => res.send('ok'));
 app.use(`/yemot/${encodeURIComponent(LINE_SECRET)}`, router.asExpressRouter);
-app.listen(PORT, () => console.log(`השרת פועל בפורט ${PORT}, מודל ${MODEL}`));
+app.listen(PORT, () => console.log(`השרת פועל בפורט ${PORT}, מודלים: ${MODELS.join(', ')}`));
