@@ -156,7 +156,7 @@ async function speakWith (model, text) {
 
 // מחזיר קובץ wav, או null אם אין קול זמין
 async function speak (text) {
-    if (!YEMOT_TOKEN && process.env.TTS_TEST !== 'yes') return null;
+    if (!yemotReady && process.env.TTS_TEST !== 'yes') return null;
     for (const model of TTS_MODELS) {
         try {
             return await speakWith(model, text);
@@ -171,7 +171,7 @@ async function speak (text) {
 async function uploadAudio (path, wav) {
     const form = new FormData();
     form.append('file', new Blob([wav], { type: 'audio/wav' }), path.split('/').at(-1));
-    const res = await fetch(yemotUrl('UploadFile', { path: `ivr2:${path}`, convertAudio: '0' }), {
+    const res = await fetch(await yemotUrl('UploadFile', { path: `ivr2:${path}`, convertAudio: '0' }), {
         method: 'POST', body: form, signal: AbortSignal.timeout(10_000)
     });
     const data = await res.json().catch(() => ({}));
@@ -195,11 +195,48 @@ async function voiceMessage (folder, text) {
 
 const callFolder = (call) => `/${String(call.extension ?? '').replace(/^\/+|\/+$/g, '')}`;
 
-const yemotUrl = (command, params) => `${YEMOT_API}/${command}?${new URLSearchParams({ token: YEMOT_TOKEN, ...params })}`;
+// YEMOT_TOKEN הוא מפתח API, או 'מספר מערכת:סיסמה' ואז מתחברים ומקבלים אסימון זמני
+let yemotReady = false;
+let session = { token: '', expires: 0 };
+
+async function yemotToken () {
+    const colon = YEMOT_TOKEN.indexOf(':');
+    if (colon < 0) return YEMOT_TOKEN;
+    if (Date.now() < session.expires) return session.token;
+    const res = await fetch(`${YEMOT_API}/Login`, {
+        method: 'POST',
+        body: new URLSearchParams({ username: digits(YEMOT_TOKEN.slice(0, colon)), password: YEMOT_TOKEN.slice(colon + 1).trim() }),
+        signal: AbortSignal.timeout(8000)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!data.token) throw new Error(`ההתחברות נדחתה: ${data.message ?? data.responseStatus ?? res.status}`);
+    session = { token: data.token, expires: Date.now() + 10 * 60_000 };
+    return session.token;
+}
+
+const yemotUrl = async (command, params) => `${YEMOT_API}/${command}?${new URLSearchParams({ token: await yemotToken(), ...params })}`;
+
+// בודק את הגישה לימות. בלי גישה תקינה הקו ממשיך לעבוד עם זיהוי הדיבור וההקראה של ימות
+async function checkYemot () {
+    if (!YEMOT_TOKEN) return;
+    try {
+        const res = await fetch(await yemotUrl('GetIVR2Dir', { path: 'ivr2:/' }), { signal: AbortSignal.timeout(8000) });
+        const data = await res.json();
+        if (data.responseStatus !== 'OK') throw new Error(data.message ?? data.responseStatus);
+        yemotReady = true;
+        console.log('החיבור לימות המשיח תקין');
+    } catch (error) {
+        yemotReady = false;
+        const kind = YEMOT_TOKEN.includes(':')
+            ? `מספר וסיסמה, ${digits(YEMOT_TOKEN.split(':')[0]).length} ספרות במספר`
+            : 'מפתח בלי נקודתיים';
+        console.error(`החיבור לימות המשיח נכשל (${kind}): ${error.message.replaceAll(YEMOT_TOKEN, '***')}`);
+    }
+}
 
 async function downloadRecording (path) {
     for (let attempt = 1; ; attempt++) {
-        const res = await fetch(yemotUrl('DownloadFile', { path: `ivr2:${path}` }), { signal: AbortSignal.timeout(8000) });
+        const res = await fetch(await yemotUrl('DownloadFile', { path: `ivr2:${path}` }), { signal: AbortSignal.timeout(8000) });
         const file = Buffer.from(await res.arrayBuffer());
         if (res.ok && file.subarray(0, 4).toString('latin1') === 'RIFF') return file;
         if (attempt === 3) throw new Error(`ההורדה נכשלה (${res.status}): ${file.subarray(0, 200).toString()}`);
@@ -211,7 +248,7 @@ async function downloadRecording (path) {
 async function deleteRecording (path) {
     if (!/^(\/\w+)*\/a[ig]\d{13}\.wav$/.test(path)) return;
     try {
-        const res = await fetch(yemotUrl('FileAction', { action: 'delete', what: `ivr2:${path}` }), { signal: AbortSignal.timeout(8000) });
+        const res = await fetch(await yemotUrl('FileAction', { action: 'delete', what: `ivr2:${path}` }), { signal: AbortSignal.timeout(8000) });
         const data = await res.json();
         if (data.responseStatus !== 'OK') console.error('מחיקת ההקלטה נכשלה:', data.message);
     } catch (error) {
@@ -252,16 +289,18 @@ router.all('/', async (call) => {
         return call.id_list_message(toMessages('הקו מחובר אבל עדיין חסר מפתח בשרת'));
     }
 
+    if (YEMOT_TOKEN && !yemotReady) await checkYemot();
+    const recording = yemotReady;
     let history = [];
     let empty = 0;
     let spoken = null;
-    let prompt = toMessages(YEMOT_TOKEN
+    let prompt = toMessages(recording
         ? 'שלום. שאלו את שאלתכם אחרי הצליל ובסיום הקישו סולמית'
         : 'שלום. שאלו את שאלתכם אחרי הצליל. להתחלת שיחה חדשה הקישו אפס וסולמית');
 
     while (true) {
         let question = null;
-        if (YEMOT_TOKEN) {
+        if (recording) {
             try {
                 const played = spoken;
                 spoken = null;
@@ -269,7 +308,7 @@ router.all('/', async (call) => {
                 if (audio) question = { role: 'user', audio };
             } catch (error) {
                 // ניתוק או סיום שיחה חייבים להגיע לספרייה
-                if (!/^ההורדה נכשלה|fetch failed|aborted/.test(error.message)) throw error;
+                if (!/^ההורדה נכשלה|^ההתחברות נדחתה|fetch failed|aborted/.test(error.message)) throw error;
                 console.error('שגיאה בקבלת ההקלטה:', error.message);
                 prompt = toMessages('לא הצלחתי לקבל את ההקלטה. נסו שוב ובסיום הקישו סולמית');
                 if (++empty >= 3) return call.id_list_message(toMessages('יש תקלה בקבלת ההקלטות. נסו שוב מאוחר יותר'));
@@ -298,7 +337,7 @@ router.all('/', async (call) => {
 
         empty = 0;
         history = [...history, { role: 'user', text: reply.heard || 'שאלה קולית' }, { role: 'model', text: reply.answer }].slice(-MAX_HISTORY);
-        if (YEMOT_TOKEN) {
+        if (recording) {
             ({ prompt, path: spoken } = await voiceMessage(callFolder(call), reply.answer));
         } else {
             prompt = [...toMessages(reply.answer), ...toMessages('אפשר להמשיך לשאול')];
@@ -311,12 +350,8 @@ app.use(express.urlencoded({ extended: true }));
 app.get('/health', (req, res) => res.send('ok'));
 app.use(`/yemot/${encodeURIComponent(LINE_SECRET)}`, router.asExpressRouter);
 app.listen(PORT, async () => {
-    console.log(`השרת פועל בפורט ${PORT}, מודלים: ${MODELS.join(', ')}, קליטת דיבור: ${YEMOT_TOKEN ? 'הקלטה ו-Gemini' : 'ימות המשיח'}`);
-    if (YEMOT_TOKEN) {
-        const status = await fetch(yemotUrl('GetIVR2Dir', { path: 'ivr2:/' }), { signal: AbortSignal.timeout(8000) })
-            .then((res) => res.json()).then((data) => data.responseStatus ?? 'לא ידוע', (error) => error.name);
-        console.log(`בדיקת החיבור לימות המשיח: ${status}`);
-    }
+    console.log(`השרת פועל בפורט ${PORT}, מודלים: ${MODELS.join(', ')}`);
+    await checkYemot();
     if (!GEMINI_API_KEY) return;
     // בדיקה קצרה בהפעלה, כדי שתקלה במפתח תופיע ביומן עוד לפני השיחה הראשונה
     const start = Date.now();
