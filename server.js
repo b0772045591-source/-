@@ -16,7 +16,29 @@ const YEMOT_API = process.env.YEMOT_BASE_URL || 'https://www.call2all.co.il/ym/a
 const digits = (s) => String(s).replace(/\D/g, '');
 const allowed = new Set(ALLOWED_PHONES.split(',').map(digits).filter(Boolean));
 
-const missing = [!LINE_SECRET && 'LINE_SECRET', !allowed.size && 'ALLOWED_PHONES'].filter(Boolean);
+// ALLOWED_PHONES=* פותח את הקו לכל מספר, עם מגבלת שאלות יומית לכל מתקשר ולכל הקו
+const openToAll = ALLOWED_PHONES.trim() === '*';
+const PHONE_DAILY_LIMIT = Number(process.env.PHONE_DAILY_LIMIT) || 30;
+const LINE_DAILY_LIMIT = Number(process.env.LINE_DAILY_LIMIT) || 300;
+let usage = { day: '', total: 0, phones: new Map() };
+
+// סופר שאלה ומחזיר הודעה אם המתקשר או הקו הגיעו למגבלה. הספירה מתאפסת בחצות ובהפעלה מחדש
+function overLimit (call) {
+    if (!openToAll) return null;
+    const day = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
+    if (usage.day !== day) usage = { day, total: 0, phones: new Map() };
+    const phone = digits(call.phone) || 'חסוי';
+    const count = usage.phones.get(phone) ?? 0;
+    if (count >= PHONE_DAILY_LIMIT) return 'הגעתם למספר השאלות היומי. אפשר להתקשר שוב מחר';
+    if (usage.total >= LINE_DAILY_LIMIT) return 'הקו הגיע למספר השאלות היומי. אפשר להתקשר שוב מחר';
+    usage.phones.set(phone, count + 1);
+    usage.total++;
+    return null;
+}
+
+const NOTICE = openToAll ? 'שלום. כאן עוזר בינה מלאכותית. השאלות מוקלטות ונשלחות לגוגל. אין למסור פרטים אישיים' : 'שלום';
+
+const missing = [!LINE_SECRET && 'LINE_SECRET', !openToAll && !allowed.size && 'ALLOWED_PHONES'].filter(Boolean);
 if (missing.length) {
     console.error('חסרים משתני סביבה:', missing.join(', '));
     process.exit(1);
@@ -206,7 +228,7 @@ async function uploadAudio (path, wav) {
 async function voiceMessage (folder, text) {
     const wav = await speak(text);
     if (wav) {
-        const path = `${folder === '/' ? '' : folder}/ag${Date.now()}`;
+        const path = `${folder === '/' ? '' : folder}/ag${stamp()}`;
         try {
             await uploadAudio(`${path}.wav`, wav);
             return { prompt: [{ type: 'file', data: path }], path: `${path}.wav` };
@@ -216,6 +238,10 @@ async function voiceMessage (folder, text) {
     }
     return { prompt: toMessages(text), path: null };
 }
+
+// חותמת זמן של 13 ספרות שאינה חוזרת גם כששתי שיחות מגיעות באותו רגע
+let lastStamp = 0;
+const stamp = () => (lastStamp = Math.max(lastStamp + 1, Date.now()));
 
 const callFolder = (call) => `/${String(call.extension ?? '').replace(/^\/+|\/+$/g, '')}`;
 
@@ -271,7 +297,7 @@ async function downloadRecording (path) {
 // מוחק רק קובץ שהקו הזה הקליט: השם חייב להיות ai או ag ואחריו 13 ספרות, או הקלטה בתיקיית השאלות שלו
 async function deleteRecording (path) {
     const own = /^(\/\w+)*\/a[ig]\d{13}\.wav$/.test(path);
-    const question = LINE_EXT && path.startsWith(`${RECORD_FOLDER}/`) && /^\d+\.wav$/.test(path.slice(RECORD_FOLDER.length + 1));
+    const question = LINE_EXT && RECORD_FOLDERS.some((folder) => path.startsWith(`${folder}/`) && /^\d+\.wav$/.test(path.slice(folder.length + 1)));
     if (!own && !question) return;
     try {
         const res = await fetch(await yemotUrl('FileAction', { action: 'delete', what: `ivr2:${path}` }), { signal: AbortSignal.timeout(8000) });
@@ -285,7 +311,9 @@ async function deleteRecording (path) {
 // מצב בלי סולמית: שלוחת הקלטה פנימית מסיימת לבד אחרי שקט ומחזירה את השיחה לקו.
 // LINE_EXT הוא מספר השלוחה של הקו. בלי המשתנה המצב כבוי
 const LINE_EXT = (process.env.LINE_EXT || '').replace(/^\/+|\/+$/g, '');
-const RECORD_FOLDER = `/${LINE_EXT}/7391`;
+// לכל שיחה פעילה תיקיית הקלטה משלה, כדי ששאלות של מתקשרים שונים לא יתערבבו
+const RECORD_FOLDERS = [7391, 7392, 7393, 7394, 7395, 7396].map((n) => `/${LINE_EXT}/${n}`);
+const CALL_IDLE_MS = 4 * 60_000;
 const SILENCE_SEC = Number(process.env.SILENCE_SEC) || 2;
 const handsFreeCalls = new Map();
 let handsFree = false;
@@ -300,18 +328,20 @@ async function yemotCommand (command, params) {
 async function setupHandsFree () {
     if (!yemotReady || !/^\d+(\/\d+)*$/.test(LINE_EXT)) return;
     try {
-        await yemotCommand('UpdateExtension', {
-            path: `ivr2:${RECORD_FOLDER}`,
-            type: 'record',
-            title: 'הקלטת שאלות לקו הבינה',
-            option_record: `${SILENCE_SEC}-1-60`,
-            say_record_menu: 'no',
-            say_record_number: 'no',
-            record_name: 'no',
-            record_ok: '#',
-            record_end_goto: `/${LINE_EXT}`
-        });
-        await listRecordings();
+        for (const folder of RECORD_FOLDERS) {
+            await yemotCommand('UpdateExtension', {
+                path: `ivr2:${folder}`,
+                type: 'record',
+                title: 'הקלטת שאלות לקו הבינה',
+                option_record: `${SILENCE_SEC}-1-60`,
+                say_record_menu: 'no',
+                say_record_number: 'no',
+                record_name: 'no',
+                record_ok: '#',
+                record_end_goto: `/${LINE_EXT}`
+            });
+        }
+        await listRecordings(RECORD_FOLDERS[0]);
         handsFree = true;
         console.log('מצב בלי סולמית מוכן');
     } catch (error) {
@@ -319,29 +349,40 @@ async function setupHandsFree () {
     }
 }
 
-async function listRecordings () {
-    const data = await yemotCommand('GetIVR2Dir', { path: `ivr2:${RECORD_FOLDER}` });
+async function listRecordings (folder) {
+    const data = await yemotCommand('GetIVR2Dir', { path: `ivr2:${folder}` });
     return (data.files ?? [])
         .map((file) => String(file.name ?? file.what ?? '').split('/').at(-1))
         .filter((name) => /^\d+\.wav$/.test(name));
 }
 
 async function handsFreeTurn (call) {
-    for (const [id, old] of handsFreeCalls) if (Date.now() - old.time > 15 * 60_000) handsFreeCalls.delete(id);
+    for (const [id, old] of handsFreeCalls) if (Date.now() - old.time > CALL_IDLE_MS) handsFreeCalls.delete(id);
     const start = Date.now();
     const state = handsFreeCalls.get(call.callId);
+    const taken = new Set([...handsFreeCalls.values()].map((other) => other.folder));
+    const folder = state?.folder ?? RECORD_FOLDERS.find((item) => !taken.has(item));
+    if (!folder) return 'fallback';
+    // תופסים את התיקייה מיד, לפני כל המתנה, כדי ששיחה מקבילה לא תקבל אותה
+    if (!state) handsFreeCalls.set(call.callId, { history: [], misses: 0, spoken: null, known: [], time: Date.now(), folder });
     let history = [];
-    let next = { prompt: toMessages('שלום. במה אפשר לעזור'), path: null };
+    let next = { prompt: toMessages(`${NOTICE}. במה אפשר לעזור`), path: null };
     let misses = 0;
     let removed = null;
 
     if (state) {
         history = state.history;
         if (state.spoken) deleteRecording(state.spoken);
-        const fresh = (await listRecordings()).filter((name) => !state.known.includes(name)).sort((a, b) => parseInt(b) - parseInt(a));
+        const fresh = (await listRecordings(folder)).filter((name) => !state.known.includes(name)).sort((a, b) => parseInt(b) - parseInt(a));
         let reply = null;
         if (fresh.length) {
-            const path = `${RECORD_FOLDER}/${fresh[0]}`;
+            const path = `${folder}/${fresh[0]}`;
+            const limit = overLimit(call);
+            if (limit) {
+                deleteRecording(path);
+                handsFreeCalls.delete(call.callId);
+                return call.id_list_message(toMessages(limit));
+            }
             const audio = await downloadRecording(path);
             removed = deleteRecording(path);
             reply = await ask([...history, { role: 'user', audio }]);
@@ -362,15 +403,15 @@ async function handsFreeTurn (call) {
     }
     // ימות עשויה להשתמש שוב באותו מספר קובץ, לכן מחכים למחיקה לפני רישום הקבצים הקיימים
     await removed;
-    handsFreeCalls.set(call.callId, { history, misses, spoken: next.path, known: await listRecordings(), time: Date.now() });
+    handsFreeCalls.set(call.callId, { history, misses, spoken: next.path, known: await listRecordings(folder), time: Date.now(), folder });
     call.id_list_message(next.prompt, { prependToNextAction: true });
-    return call.go_to_folder(RECORD_FOLDER);
+    return call.go_to_folder(folder);
 }
 
 // מקליט שאלה ומחזיר אותה כקובץ wav, או null אם לא התקבלה הקלטה
 async function recordQuestion (call, prompt) {
     const folder = callFolder(call);
-    const name = `ai${Date.now()}`;
+    const name = `ai${stamp()}`;
     const result = String(await call.read(prompt, 'record', {
         path: folder, file_name: name, no_confirm_menu: true, max_length: 60
     }) ?? '');
@@ -392,7 +433,7 @@ const router = YemotRouter({
 });
 
 router.all('/', async (call) => {
-    if (!allowed.has(digits(call.phone))) {
+    if (!openToAll && !allowed.has(digits(call.phone))) {
         return call.id_list_message(toMessages('המספר שלך אינו מורשה בקו זה'));
     }
 
@@ -416,8 +457,8 @@ router.all('/', async (call) => {
     let empty = 0;
     let spoken = null;
     let prompt = toMessages(recording
-        ? 'שלום. שאלו את שאלתכם אחרי הצליל ובסיום הקישו סולמית'
-        : 'שלום. שאלו את שאלתכם אחרי הצליל. להתחלת שיחה חדשה הקישו אפס וסולמית');
+        ? `${NOTICE}. שאלו את שאלתכם אחרי הצליל ובסיום הקישו סולמית`
+        : `${NOTICE}. שאלו את שאלתכם אחרי הצליל. להתחלת שיחה חדשה הקישו אפס וסולמית`);
 
     while (true) {
         let question = null;
@@ -444,6 +485,9 @@ router.all('/', async (call) => {
             }
             if (said && said !== 'None') question = { role: 'user', text: said };
         }
+
+        const limit = question && overLimit(call);
+        if (limit) return call.id_list_message(toMessages(limit));
 
         const reply = question && await ask([...history, question]);
         if (question && !reply) {
