@@ -95,6 +95,106 @@ async function ask (history) {
     return null;
 }
 
+// קול של גוגל. התשובה מוקראת לקובץ, עולה לימות ומושמעת. אם משהו נכשל, ימות מקריאה את הטקסט
+const TTS_MODELS = (process.env.GEMINI_TTS_MODELS ?? 'gemini-3.8-flash-lite-tts,gemini-3.8-flash-tts')
+    .split(',').map((m) => m.trim()).filter(Boolean);
+const VOICE = process.env.GEMINI_VOICE || 'Charon';
+const TTS_TIMEOUT_MS = Number(process.env.TTS_TIMEOUT_MS) || 12_000;
+
+// ממיר PCM של 16 ביט לקובץ wav בקצב 8000, הקצב של קו טלפון
+export function toPhoneWav (pcm, rate) {
+    const input = new Int16Array(Math.floor(pcm.length / 2));
+    for (let i = 0; i < input.length; i++) input[i] = pcm.readInt16LE(i * 2);
+    const step = rate / 8000;
+    const half = Math.ceil(step * 8);
+    const length = Math.floor(input.length / step);
+    const out = Buffer.alloc(44 + length * 2);
+    for (let i = 0; i < length; i++) {
+        const center = i * step;
+        let sum = 0;
+        let weight = 0;
+        for (let j = Math.max(0, Math.ceil(center - half)); j <= Math.min(input.length - 1, center + half); j++) {
+            const x = (j - center) / step * 0.9;
+            const w = (x === 0 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x)) * (0.5 + 0.5 * Math.cos(Math.PI * (j - center) / half));
+            sum += input[j] * w;
+            weight += w;
+        }
+        out.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(sum / weight))), 44 + i * 2);
+    }
+    out.write('RIFF', 0); out.writeUInt32LE(36 + length * 2, 4); out.write('WAVEfmt ', 8);
+    out.writeUInt32LE(16, 16); out.writeUInt16LE(1, 20); out.writeUInt16LE(1, 22);
+    out.writeUInt32LE(8000, 24); out.writeUInt32LE(16000, 28); out.writeUInt16LE(2, 32); out.writeUInt16LE(16, 34);
+    out.write('data', 36); out.writeUInt32LE(length * 2, 40);
+    return out;
+}
+
+async function speakWith (model, text) {
+    const res = await fetch(`${API}/models/${model}:generateContent`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': GEMINI_API_KEY },
+        body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text }] }],
+            generationConfig: {
+                responseModalities: ['AUDIO'],
+                speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } } }
+            }
+        }),
+        signal: AbortSignal.timeout(TTS_TIMEOUT_MS)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`${res.status} ${data.error?.message ?? ''}`);
+    const chunks = (data.candidates?.[0]?.content?.parts ?? []).map((p) => p.inlineData).filter(Boolean);
+    if (!chunks.length) throw new Error(`לא התקבל קול (${data.candidates?.[0]?.finishReason ?? 'ללא סיבה'})`);
+    let audio = Buffer.concat(chunks.map((c) => Buffer.from(c.data, 'base64')));
+    let rate = Number(/rate=(\d+)/.exec(chunks[0].mimeType)?.[1]) || 24000;
+    if (audio.subarray(0, 4).toString('latin1') === 'RIFF') {
+        rate = audio.readUInt32LE(24);
+        audio = audio.subarray(audio.indexOf('data') + 8);
+    }
+    return toPhoneWav(audio, rate);
+}
+
+// מחזיר קובץ wav, או null אם אין קול זמין
+async function speak (text) {
+    if (!YEMOT_TOKEN && process.env.TTS_TEST !== 'yes') return null;
+    for (const model of TTS_MODELS) {
+        try {
+            return await speakWith(model, text);
+        } catch (error) {
+            console.error(`שגיאת קול מ-${model}:`, error.message);
+            if (error.name === 'TimeoutError') return null;
+        }
+    }
+    return null;
+}
+
+async function uploadAudio (path, wav) {
+    const form = new FormData();
+    form.append('file', new Blob([wav], { type: 'audio/wav' }), path.split('/').at(-1));
+    const res = await fetch(yemotUrl('UploadFile', { path: `ivr2:${path}`, convertAudio: '0' }), {
+        method: 'POST', body: form, signal: AbortSignal.timeout(10_000)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (data.responseStatus !== 'OK') throw new Error(data.message ?? `${res.status}`);
+}
+
+// הופך טקסט להודעה בקול של גוגל. path הוא הקובץ שיש למחוק אחרי ההשמעה
+async function voiceMessage (folder, text) {
+    const wav = await speak(text);
+    if (wav) {
+        const path = `${folder === '/' ? '' : folder}/ag${Date.now()}`;
+        try {
+            await uploadAudio(`${path}.wav`, wav);
+            return { prompt: [{ type: 'file', data: path }], path: `${path}.wav` };
+        } catch (error) {
+            console.error('העלאת הקול לימות נכשלה:', error.message);
+        }
+    }
+    return { prompt: toMessages(text), path: null };
+}
+
+const callFolder = (call) => `/${String(call.extension ?? '').replace(/^\/+|\/+$/g, '')}`;
+
 const yemotUrl = (command, params) => `${YEMOT_API}/${command}?${new URLSearchParams({ token: YEMOT_TOKEN, ...params })}`;
 
 async function downloadRecording (path) {
@@ -107,9 +207,9 @@ async function downloadRecording (path) {
     }
 }
 
-// מוחק רק קובץ שהקו הזה הקליט: השם חייב להיות ai ואחריו 13 ספרות
+// מוחק רק קובץ שהקו הזה הקליט: השם חייב להיות ai או ag ואחריו 13 ספרות
 async function deleteRecording (path) {
-    if (!/^(\/\w+)*\/ai\d{13}\.wav$/.test(path)) return;
+    if (!/^(\/\w+)*\/a[ig]\d{13}\.wav$/.test(path)) return;
     try {
         const res = await fetch(yemotUrl('FileAction', { action: 'delete', what: `ivr2:${path}` }), { signal: AbortSignal.timeout(8000) });
         const data = await res.json();
@@ -121,7 +221,7 @@ async function deleteRecording (path) {
 
 // מקליט שאלה ומחזיר אותה כקובץ wav, או null אם לא התקבלה הקלטה
 async function recordQuestion (call, prompt) {
-    const folder = `/${String(call.extension ?? '').replace(/^\/+|\/+$/g, '')}`;
+    const folder = callFolder(call);
     const name = `ai${Date.now()}`;
     const result = String(await call.read(prompt, 'record', {
         path: folder, file_name: name, no_confirm_menu: true, max_length: 60
@@ -154,6 +254,7 @@ router.all('/', async (call) => {
 
     let history = [];
     let empty = 0;
+    let spoken = null;
     let prompt = toMessages(YEMOT_TOKEN
         ? 'שלום. שאלו את שאלתכם אחרי הצליל ובסיום הקישו סולמית'
         : 'שלום. שאלו את שאלתכם אחרי הצליל. להתחלת שיחה חדשה הקישו אפס וסולמית');
@@ -162,7 +263,9 @@ router.all('/', async (call) => {
         let question = null;
         if (YEMOT_TOKEN) {
             try {
-                const audio = await recordQuestion(call, prompt);
+                const played = spoken;
+                spoken = null;
+                const audio = await recordQuestion(call, prompt).finally(() => played && deleteRecording(played));
                 if (audio) question = { role: 'user', audio };
             } catch (error) {
                 // ניתוק או סיום שיחה חייבים להגיע לספרייה
@@ -195,7 +298,11 @@ router.all('/', async (call) => {
 
         empty = 0;
         history = [...history, { role: 'user', text: reply.heard || 'שאלה קולית' }, { role: 'model', text: reply.answer }].slice(-MAX_HISTORY);
-        prompt = [...toMessages(reply.answer), ...toMessages(YEMOT_TOKEN ? 'אפשר להמשיך לשאול ובסיום להקיש סולמית' : 'אפשר להמשיך לשאול')];
+        if (YEMOT_TOKEN) {
+            ({ prompt, path: spoken } = await voiceMessage(callFolder(call), reply.answer));
+        } else {
+            prompt = [...toMessages(reply.answer), ...toMessages('אפשר להמשיך לשאול')];
+        }
     }
 });
 
@@ -215,4 +322,9 @@ app.listen(PORT, async () => {
     const start = Date.now();
     const answer = (await ask([{ role: 'user', text: 'בדיקת קו. אמור במשפט אחד קצר שהקו פועל' }]))?.answer;
     console.log(answer ? `בדיקת Gemini הצליחה תוך ${Date.now() - start} אלפיות שנייה: ${answer}` : 'בדיקת Gemini נכשלה');
+    if (process.env.TTS_TEST === 'yes') {
+        const begin = Date.now();
+        const wav = await speak('שלום, זוהי בדיקה של הקול בקו הטלפון.');
+        console.log(wav ? `בדיקת הקול הצליחה תוך ${Date.now() - begin} אלפיות שנייה, אורך ${((wav.length - 44) / 16000).toFixed(1)} שניות` : 'בדיקת הקול נכשלה');
+    }
 });
