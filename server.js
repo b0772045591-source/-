@@ -244,9 +244,11 @@ async function downloadRecording (path) {
     }
 }
 
-// מוחק רק קובץ שהקו הזה הקליט: השם חייב להיות ai או ag ואחריו 13 ספרות
+// מוחק רק קובץ שהקו הזה הקליט: השם חייב להיות ai או ag ואחריו 13 ספרות, או הקלטה בתיקיית השאלות שלו
 async function deleteRecording (path) {
-    if (!/^(\/\w+)*\/a[ig]\d{13}\.wav$/.test(path)) return;
+    const own = /^(\/\w+)*\/a[ig]\d{13}\.wav$/.test(path);
+    const question = LINE_EXT && path.startsWith(`${RECORD_FOLDER}/`) && /^\d+\.wav$/.test(path.slice(RECORD_FOLDER.length + 1));
+    if (!own && !question) return;
     try {
         const res = await fetch(await yemotUrl('FileAction', { action: 'delete', what: `ivr2:${path}` }), { signal: AbortSignal.timeout(8000) });
         const data = await res.json();
@@ -254,6 +256,91 @@ async function deleteRecording (path) {
     } catch (error) {
         console.error('מחיקת ההקלטה נכשלה:', error.name);
     }
+}
+
+// מצב בלי סולמית: שלוחת הקלטה פנימית מסיימת לבד אחרי שקט ומחזירה את השיחה לקו.
+// LINE_EXT הוא מספר השלוחה של הקו. בלי המשתנה המצב כבוי
+const LINE_EXT = (process.env.LINE_EXT || '').replace(/^\/+|\/+$/g, '');
+const RECORD_FOLDER = `/${LINE_EXT}/7391`;
+const SILENCE_SEC = Number(process.env.SILENCE_SEC) || 2;
+const handsFreeCalls = new Map();
+let handsFree = false;
+
+async function yemotCommand (command, params) {
+    const res = await fetch(await yemotUrl(command, params), { signal: AbortSignal.timeout(8000) });
+    const data = await res.json();
+    if (data.responseStatus !== 'OK') throw new Error(`${command}: ${data.message ?? data.responseStatus}`);
+    return data;
+}
+
+async function setupHandsFree () {
+    if (!yemotReady || !/^\d+(\/\d+)*$/.test(LINE_EXT)) return;
+    try {
+        await yemotCommand('UpdateExtension', {
+            path: `ivr2:${RECORD_FOLDER}`,
+            type: 'record',
+            title: 'הקלטת שאלות לקו הבינה',
+            option_record: `${SILENCE_SEC}-1-60`,
+            say_record_menu: 'no',
+            say_record_number: 'no',
+            record_name: 'no',
+            record_ok: '#',
+            record_end_goto: `/${LINE_EXT}`
+        });
+        await listRecordings();
+        handsFree = true;
+        console.log('מצב בלי סולמית מוכן');
+    } catch (error) {
+        console.error('הכנת המצב בלי סולמית נכשלה:', error.message);
+    }
+}
+
+async function listRecordings () {
+    const data = await yemotCommand('GetIVR2Dir', { path: `ivr2:${RECORD_FOLDER}` });
+    return (data.files ?? [])
+        .map((file) => String(file.name ?? file.what ?? '').split('/').at(-1))
+        .filter((name) => /^\d+\.wav$/.test(name));
+}
+
+async function handsFreeTurn (call) {
+    for (const [id, old] of handsFreeCalls) if (Date.now() - old.time > 15 * 60_000) handsFreeCalls.delete(id);
+    const start = Date.now();
+    const state = handsFreeCalls.get(call.callId);
+    let history = [];
+    let next = { prompt: toMessages('שלום. במה אפשר לעזור'), path: null };
+    let misses = 0;
+    let removed = null;
+
+    if (state) {
+        history = state.history;
+        if (state.spoken) deleteRecording(state.spoken);
+        const fresh = (await listRecordings()).filter((name) => !state.known.includes(name)).sort((a, b) => parseInt(b) - parseInt(a));
+        let reply = null;
+        if (fresh.length) {
+            const path = `${RECORD_FOLDER}/${fresh[0]}`;
+            const audio = await downloadRecording(path);
+            removed = deleteRecording(path);
+            reply = await ask([...history, { role: 'user', audio }]);
+        }
+        if (reply?.answer) {
+            history = [...history, { role: 'user', text: reply.heard || 'שאלה קולית' }, { role: 'model', text: reply.answer }].slice(-MAX_HISTORY);
+            next = await voiceMessage(`/${LINE_EXT}`, reply.answer);
+        } else {
+            misses = state.misses + 1;
+            if (misses >= 3) {
+                handsFreeCalls.delete(call.callId);
+                // שלוש פעמים בלי הקלטה: ממשיכים את השיחה במצב הרגיל, עם סולמית
+                return fresh.length ? call.hangup() : 'fallback';
+            }
+            next.prompt = toMessages(fresh.length && !reply ? 'לא הצלחתי לענות. נסו שוב' : 'לא שמעתי. נסו שוב');
+        }
+        console.log(`תור: ${fresh.length ? 'התקבלה הקלטה' : 'אין הקלטה'}, ${reply?.answer ? 'נענה' : 'לא נענה'}, ${Date.now() - start} אלפיות שנייה`);
+    }
+    // ימות עשויה להשתמש שוב באותו מספר קובץ, לכן מחכים למחיקה לפני רישום הקבצים הקיימים
+    await removed;
+    handsFreeCalls.set(call.callId, { history, misses, spoken: next.path, known: await listRecordings(), time: Date.now() });
+    call.id_list_message(next.prompt, { prependToNextAction: true });
+    return call.go_to_folder(RECORD_FOLDER);
 }
 
 // מקליט שאלה ומחזיר אותה כקובץ wav, או null אם לא התקבלה הקלטה
@@ -291,6 +378,16 @@ router.all('/', async (call) => {
 
     if (YEMOT_TOKEN && !yemotReady) await checkYemot();
     const recording = yemotReady;
+    if (handsFree && String(call.extension).replace(/^\/+|\/+$/g, '') === LINE_EXT) {
+        try {
+            if (await handsFreeTurn(call) !== 'fallback') return;
+        } catch (error) {
+            // יציאה וניתוק הם חלק רגיל מהזרימה של הספרייה
+            if (['ExitError', 'HangupError', 'TimeoutError'].includes(error.constructor.name) && error.name !== 'TimeoutError') throw error;
+            console.error('תקלה במצב בלי סולמית, עוברים למצב הרגיל:', error.message);
+            handsFreeCalls.delete(call.callId);
+        }
+    }
     let history = [];
     let empty = 0;
     let spoken = null;
@@ -352,6 +449,7 @@ app.use(`/yemot/${encodeURIComponent(LINE_SECRET)}`, router.asExpressRouter);
 app.listen(PORT, async () => {
     console.log(`השרת פועל בפורט ${PORT}, מודלים: ${MODELS.join(', ')}`);
     await checkYemot();
+    await setupHandsFree();
     if (!GEMINI_API_KEY) return;
     // בדיקה קצרה בהפעלה, כדי שתקלה במפתח תופיע ביומן עוד לפני השיחה הראשונה
     const start = Date.now();
