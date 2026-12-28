@@ -9,6 +9,8 @@ services:
     envVars:
       - key: GEMINI_API_KEY
         sync: false
+      - key: YEMOT_TOKEN
+        sync: false
       - key: ALLOWED_PHONES
         sync: false
       - key: LINE_SECRET
