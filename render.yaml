@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: claude-yemot
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: ALLOWED_PHONES
+        sync: false
+      - key: LINE_SECRET
+        generateValue: true
+      - key: CLAUDE_MODEL
+        value: claude-haiku-5-5
