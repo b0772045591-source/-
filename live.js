@@ -461,13 +461,7 @@ class Call {
     connect () {
         this.ws = new WebSocket(`${LIVE_URL}?key=${this.sip.key}`);
         this.ws.binaryType = 'arraybuffer';
-        this.ws.onopen = () => this.ws.send(JSON.stringify({ setup: {
-            model: `models/${MODEL}`,
-            generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } } } },
-            systemInstruction: { parts: [{ text: `${SYSTEM}\n${toolGuide(this.context)}` }] },
-            tools: [{ functionDeclarations: declarations(this.context) }],
-            realtimeInputConfig: { automaticActivityDetection: { startOfSpeechSensitivity: 'START_SENSITIVITY_LOW', endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH', prefixPaddingMs: 200, silenceDurationMs: SILENCE_MS } }
-        } }));
+        this.ws.onopen = () => this.ws.send(JSON.stringify(liveSetup(this.context)));
         this.ws.onmessage = ({ data }) => {
             try { this.answerAudio(JSON.parse(typeof data === 'string' ? data : Buffer.from(data).toString())); } catch (error) { log('הודעה לא תקינה:', error.message); }
         };
@@ -592,3 +586,46 @@ export async function startLive (callback) {
 export const liveReady = () => phone ? phone.ready() : Promise.resolve(false);
 export const liveExpect = (caller, context) => phone?.expect(caller, context);
 export const phoneBusy = (item) => [...calls.values()].some((call) => call.sip === item);
+
+function liveSetup (context) {
+    return { setup: {
+        model: `models/${MODEL}`,
+        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } } } },
+        systemInstruction: { parts: [{ text: `${SYSTEM}\n${toolGuide(context)}` }] },
+        tools: [{ functionDeclarations: declarations(context) }],
+        realtimeInputConfig: { automaticActivityDetection: { startOfSpeechSensitivity: 'START_SENSITIVITY_LOW', endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH', prefixPaddingMs: 200, silenceDurationMs: SILENCE_MS } }
+    } };
+}
+
+// בדיקה מול השירות האמיתי: שואל בכתב שאלה שמחייבת כלי, ורושם אם הכלי הופעל וחזר קול
+export function liveSelfTest (question) {
+    return new Promise((resolve) => {
+        const context = { caller: '', info: 'המשרד פתוח בימים ראשון עד חמישי, מתשע עד אחת' };
+        const result = { tools: [], audio: 0, setup: false };
+        const ws = new WebSocket(`${LIVE_URL}?key=${KEY}`);
+        const finish = (note) => { clearTimeout(timer); ws.close(); resolve(`${note} ${JSON.stringify(result)}`); };
+        const timer = setTimeout(() => finish('זמן הבדיקה נגמר'), 25_000);
+        ws.binaryType = 'arraybuffer';
+        const setup = liveSetup(context);
+        setup.setup.outputAudioTranscription = {};
+        ws.onopen = () => ws.send(JSON.stringify(setup));
+        ws.onclose = ({ code, reason }) => finish(`נסגר ${code} ${clean(reason ?? '')}`);
+        ws.onerror = () => {};
+        ws.onmessage = async ({ data }) => {
+            const message = JSON.parse(typeof data === 'string' ? data : Buffer.from(data).toString());
+            if (message.setupComplete) { result.setup = true; ws.send(JSON.stringify({ realtimeInput: { text: question } })); }
+            if (message.toolCall?.functionCalls) {
+                const functionResponses = [];
+                for (const { id, name, args } of message.toolCall.functionCalls) {
+                    result.tools.push(`${name} ${JSON.stringify(args)}`);
+                    functionResponses.push({ id, name, response: await runTool(name, args, context) });
+                }
+                ws.send(JSON.stringify({ toolResponse: { functionResponses } }));
+            }
+            const content = message.serverContent;
+            if (content?.modelTurn) result.audio++;
+            if (content?.outputTranscription?.text) result.text = (result.text ?? '') + content.outputTranscription.text;
+            if (content?.turnComplete && (result.audio > 0)) { if (result.tools.length || !/בודק/.test(result.text ?? '')) finish('הסתיים'); }
+        };
+    });
+}

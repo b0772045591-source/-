@@ -1,6 +1,6 @@
 import express from 'express';
-import { liveConfigured, liveExpect, liveReady, startLive } from './live.js';
-import { cleanInfo, runTool, validMail } from './tools.js';
+import { liveConfigured, liveExpect, liveReady, liveSelfTest, startLive } from './live.js';
+import { cleanInfo, validMail } from './tools.js';
 import { joinSystem } from './systems.js';
 import { YemotRouter } from 'yemot-router2';
 
@@ -639,9 +639,9 @@ app.listen(PORT, async () => {
     await startLive(() => setTimeout(() => checkUnits('אחרי שיחה חיה'), 60_000));
     await checkUnits('בהפעלה', process.env.UNITS_DETAILS === 'yes');
     if (process.env.TOOLS_TEST === 'yes') {
-        for (const [name, args] of [['get_zmanim', { city: 'ביתר עילית', city_english: 'Betar Illit' }], ['get_zmanim', { city: 'מודיעין עילית', city_english: "Modi'in Illit" }], ['get_zmanim', { city: 'אלעד', city_english: 'Elad' }], ['get_weather', { city: 'בית שמש', city_english: 'Bet Shemesh' }], ['get_bus_arrivals', { stop_code: '1492' }], ['get_zmanim', { city: 'ירושלים' }], ['get_zmanim', { city: 'קצרין', city_english: 'Katzrin' }], ['get_zmanim', { city: 'ניו יורק', city_english: 'New York', country: 'US' }]]) {
-            console.log(`בדיקת כלי ${name}:`, JSON.stringify(await runTool(name, args, {})).slice(0, 700));
-        }
+        for (const question of ['מתי השקיעה היום באלעד?', 'מתי מגיע קו 39 לתחנה 1492?', 'מתי המשרד פתוח?']) console.log('בדיקת שיחה:', await liveSelfTest(question));
+        const reply = await fetch(`http://127.0.0.1:${PORT}/join/${encodeURIComponent(JOIN_CODE)}`, { method: 'POST', body: new URLSearchParams({ ApiCallId: 'test', ApiPhone: '000', ApiDID: '000', ApiExtension: '1' }) });
+        console.log('בדיקת חיבור מערכות:', await reply.text());
     }
     if (!GEMINI_API_KEY) return;
     // בדיקה קצרה בהפעלה, כדי שתקלה במפתח תופיע ביומן עוד לפני השיחה הראשונה
