@@ -590,7 +590,7 @@ app.listen(PORT, async () => {
     await setupHandsFree();
     await setupLiveExtensions();
     await startLive(() => setTimeout(() => checkUnits('אחרי שיחה חיה'), 60_000));
-    await checkUnits('בהפעלה', true);
+    await checkUnits('בהפעלה', process.env.UNITS_DETAILS === 'yes');
     if (!GEMINI_API_KEY) return;
     // בדיקה קצרה בהפעלה, כדי שתקלה במפתח תופיע ביומן עוד לפני השיחה הראשונה
     const start = Date.now();
