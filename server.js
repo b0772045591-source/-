@@ -530,4 +530,39 @@ app.listen(PORT, async () => {
         const wav = await speak('שלום, זוהי בדיקה של הקול בקו הטלפון.');
         console.log(wav ? `בדיקת הקול הצליחה תוך ${Date.now() - begin} אלפיות שנייה, אורך ${((wav.length - 44) / 16000).toFixed(1)} שניות` : 'בדיקת הקול נכשלה');
     }
+    if (process.env.LIVE_TEST === 'yes') liveTest();
 });
+
+// בדיקה חד פעמית: האם המפתח מקבל שיחה חיה מ-Gemini
+function liveTest () {
+    const begin = Date.now();
+    const ws = new WebSocket(`wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${GEMINI_API_KEY}`);
+    const timer = setTimeout(() => finish('נכשלה: אין תשובה תוך 15 שניות'), 15_000);
+    let first = 0;
+    let bytes = 0;
+    function finish (result) {
+        clearTimeout(timer);
+        console.log(`בדיקת שיחה חיה ${result.replaceAll(GEMINI_API_KEY, '***')}`);
+        finish = () => {};
+        ws.close();
+    }
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = () => ws.send(JSON.stringify({ setup: {
+        model: 'models/gemini-3.8-live',
+        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Charon' } } } },
+        systemInstruction: { parts: [{ text: 'ענה בעברית' }] },
+        realtimeInputConfig: { automaticActivityDetection: { startOfSpeechSensitivity: 'START_SENSITIVITY_LOW', endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH', prefixPaddingMs: 200, silenceDurationMs: 600 } }
+    } }));
+    ws.onmessage = ({ data }) => {
+        const message = JSON.parse(typeof data === 'string' ? data : Buffer.from(data).toString());
+        if (message.setupComplete) ws.send(JSON.stringify({ realtimeInput: { text: 'אמור רק: הקו פועל' } }));
+        for (const part of message.serverContent?.modelTurn?.parts ?? []) {
+            if (!part.inlineData) continue;
+            first ||= Date.now() - begin;
+            bytes += part.inlineData.data.length * 0.75;
+        }
+        if (message.serverContent?.turnComplete) finish(`הצליחה: קול ראשון תוך ${first} אלפיות שנייה, אורך ${(bytes / 48000).toFixed(1)} שניות`);
+    };
+    ws.onclose = (event) => finish(`נכשלה: ${event.code} ${event.reason}`);
+    ws.onerror = () => {};
+}
