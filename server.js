@@ -1,4 +1,6 @@
 import express from 'express';
+import dgram from 'node:dgram';
+import dns from 'node:dns/promises';
 import { YemotRouter } from 'yemot-router2';
 
 const { GEMINI_API_KEY, LINE_SECRET, ALLOWED_PHONES = '' } = process.env;
@@ -531,6 +533,7 @@ app.listen(PORT, async () => {
         console.log(wav ? `בדיקת הקול הצליחה תוך ${Date.now() - begin} אלפיות שנייה, אורך ${((wav.length - 44) / 16000).toFixed(1)} שניות` : 'בדיקת הקול נכשלה');
     }
     if (process.env.LIVE_TEST === 'yes') liveTest();
+    if (process.env.UDP_TEST === 'yes') udpTest();
 });
 
 // בדיקה חד פעמית: האם המפתח מקבל שיחה חיה מ-Gemini
@@ -565,4 +568,31 @@ function liveTest () {
     };
     ws.onclose = (event) => finish(`נכשלה: ${event.code} ${event.reason}`);
     ws.onerror = () => {};
+}
+
+// בדיקה חד פעמית: האם אפשר להוציא UDP מהשרת, ואם שרת ה-SIP של ימות עונה
+async function udpTest () {
+    const probe = async (name, host, port, packet) => {
+        try {
+            const { address } = await dns.lookup(host, 4);
+            const socket = dgram.createSocket('udp4');
+            const begin = Date.now();
+            const reply = await new Promise((resolve) => {
+                setTimeout(() => resolve(null), 5000);
+                socket.on('message', (data) => resolve(data));
+                socket.on('error', () => resolve(null));
+                socket.bind(0, () => socket.send(packet(socket.address().port), port, address));
+            });
+            socket.close();
+            console.log(`בדיקת UDP ${name}: ${reply ? `התקבלה תשובה תוך ${Date.now() - begin} אלפיות שנייה, ${reply.length} בתים, ${reply.toString('latin1').split('\r\n').filter((l) => /^(SIP|Server|User-Agent|Allow)/.test(l)).join(' | ')}` : 'אין תשובה'}`);
+        } catch (error) {
+            console.log(`בדיקת UDP ${name} נכשלה: ${error.message}`);
+        }
+    };
+    const stun = () => Buffer.concat([Buffer.from([0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42]), Buffer.from('abcdefghijkl')]);
+    await probe('כללית', 'stun.l.google.com', 19302, stun);
+    await probe('ימות המשיח', 'sip.yemot.co.il', 5060, (port) => Buffer.from([
+        'OPTIONS sip:sip.yemot.co.il SIP/2.0', `Via: SIP/2.0/UDP 0.0.0.0:${port};branch=z9hG4bK${Date.now()};rport`,
+        'Max-Forwards: 70', 'From: <sip:check@sip.yemot.co.il>;tag=1', 'To: <sip:sip.yemot.co.il>',
+        `Call-ID: ${Date.now()}@check`, 'CSeq: 1 OPTIONS', 'Content-Length: 0', '', ''].join('\r\n')));
 }
