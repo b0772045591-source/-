@@ -1,60 +1,15 @@
 // שיחה חיה לכל מערכת בימות המשיח: המערכת שולחת טוקן מ-ext.ini, והשרת מגדיר את השאר לבד
 import { createHash } from 'node:crypto';
-import { Phone, clean, phoneBusy, secrets } from './live.js';
+import { Phone, phoneBusy } from './live.js';
+import { SetupError, YemotClient, clean } from './yemot.js';
 import { cleanInfo, validMail } from './tools.js';
 
-const API = process.env.YEMOT_BASE_URL || 'https://www.call2all.co.il/ym/api';
 const NOTE = 'live-line';
 const SUB_EXT = '7390';
 const MAX_SYSTEMS = Number(process.env.MAX_SYSTEMS) || 30;
 const IDLE_MS = 60 * 60_000;
 const systems = new Map();
 const rejected = new Map();
-
-// שגיאה שאפשר להקריא למתקשר
-class SetupError extends Error {}
-
-class YemotClient {
-    constructor (raw) {
-        this.raw = raw;
-        this.expires = 0;
-        if (raw.length > 5) secrets.add(raw);
-        const colon = raw.indexOf(':');
-        if (raw.length - colon > 6 && colon > 0) secrets.add(raw.slice(colon + 1));
-    }
-
-    async token () {
-        const colon = this.raw.indexOf(':');
-        if (colon < 0) return this.raw;
-        if (Date.now() < this.expires) return this.session;
-        const data = await this.post('Login', { username: this.raw.slice(0, colon).replace(/\D/g, ''), password: this.raw.slice(colon + 1) });
-        if (!data.token) throw new SetupError('הטוקן שהוגדר בשלוחה אינו תקין');
-        this.session = data.token;
-        secrets.add(data.token);
-        this.expires = Date.now() + 10 * 60_000;
-        return this.session;
-    }
-
-    async post (command, params, token) {
-        const res = await fetch(`${API}/${command}`, {
-            method: 'POST',
-            headers: token ? { authorization: token } : {},
-            body: new URLSearchParams({ ...params, ...(token ? { token } : {}) }),
-            signal: AbortSignal.timeout(8000)
-        });
-        return res.json();
-    }
-
-    async command (command, params = {}) {
-        const data = await this.post(command, params, await this.token());
-        if (data.responseStatus === 'OK') return data;
-        if (!/does not exist/.test(data.message)) console.error(`[מערכת] ${command}:`, clean(`${data.responseStatus} ${data.message ?? ''}`));
-        if (/FORBIDDEN|token|session/i.test(`${data.responseStatus} ${data.message}`)) throw new SetupError('הטוקן שהוגדר בשלוחה אינו תקין, או שאין לו הרשאה מתאימה');
-        const error = new Error(`${command}: ${data.message ?? data.responseStatus}`);
-        error.response = data;
-        throw error;
-    }
-}
 
 async function findAccount (client) {
     const list = async () => {

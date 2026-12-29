@@ -1,3 +1,6 @@
+import { adminDeclarations, adminGuide, adminHandlers } from './admin.js';
+import { clean } from './yemot.js';
+
 // הכלים שהעוזר יכול להפעיל בזמן שיחה: שעה ותאריך, מזג אוויר, זמני היום, אוטובוסים והשארת הודעה
 const TZ = 'Asia/Jerusalem';
 const URLS = {
@@ -171,7 +174,7 @@ export function declarations (context) {
         fn('get_bus_arrivals', 'שעות האוטובוסים הקרובים בתחנה לפי לוח הזמנים המתוכנן', { stop_code: param('מספר התחנה שכתוב על שלט התחנה, בדרך כלל חמש ספרות'), line: param('מספר הקו, אם ביקשו קו מסוים') }, ['stop_code'])
     ];
     if (context.mail) list.push(fn('leave_message', 'שולח למייל של בעל הקו הודעה שהמתקשר השאיר. להפעיל רק אחרי שהמתקשר אישר את הנוסח', { name: param('שם המתקשר'), phone: param('מספר לחזרה, אם מסר'), message: param('תוכן ההודעה, מלא ומדויק') }, ['message']));
-    return list;
+    return [...list, ...adminDeclarations(fn, param)];
 }
 
 export function toolGuide (context) {
@@ -181,18 +184,19 @@ export function toolGuide (context) {
 בזמן בדיקה אמור "רגע, אני בודק". אמור שעות ומספרים בצורה טבעית, ומתוך רשימה רק את מה ששאלו עליו. אם כלי נכשל, אמור שהמידע לא זמין כרגע.
 בזמני היום ציין שהם לפי חישוב, ושלמעשה יש לבדוק בלוח מקומי.
 ${context.mail ? 'אם המתקשר רוצה להשאיר הודעה לבעל הקו: שאל לשמו ומה ההודעה, חזור עליה בקצרה, ורק אחרי אישור שלו הפעל את leave_message. אמור שההודעה תישלח במייל יחד עם המספר שממנו התקשר.' : 'אין אפשרות להשאיר כאן הודעה לבעל הקו.'}
+${adminGuide()}
 מידע אחר מהאינטרנט, כמו חדשות או מחירים, אינו זמין לך.${context.info ? `\n\nמידע שבעל הקו ביקש למסור למתקשרים. ענה לפיו כשהוא רלוונטי, ואל תמציא פרטים שאינם בו:\n<info>\n${context.info}\n</info>` : ''}`;
 }
 
-const handlers = { get_time: () => now(), get_weather: weather, get_zmanim: zmanim, get_bus_arrivals: bus, leave_message: leaveMessage };
+const handlers = { get_time: () => now(), get_weather: weather, get_zmanim: zmanim, get_bus_arrivals: bus, leave_message: leaveMessage, ...adminHandlers };
 
 export async function runTool (name, args, context) {
     if (!Object.hasOwn(handlers, name) || (name === 'leave_message' && !context.mail)) return { error: 'הכלי אינו קיים' };
     try {
         return { result: await handlers[name](args ?? {}, context) };
     } catch (error) {
-        console.error(`[כלי] ${name}:`, String(error.message).slice(0, 200));
-        return { error: error.name === 'TimeoutError' || /fetch failed|\d{3}$/.test(error.message) ? 'המידע אינו זמין כרגע' : error.message };
+        console.error(`[כלי] ${name}:`, clean(error.message).slice(0, 200));
+        return { error: error.name === 'TimeoutError' || /fetch failed|\d{3}$/.test(error.message) ? 'השירות אינו זמין כרגע' : clean(error.message) };
     }
 }
 

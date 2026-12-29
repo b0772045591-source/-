@@ -3,6 +3,7 @@ import dgram from 'node:dgram';
 import dns from 'node:dns/promises';
 import { createHash, randomBytes } from 'node:crypto';
 import { declarations, runTool, toolGuide } from './tools.js';
+import { addSecret, clean } from './yemot.js';
 
 const env = process.env;
 const num = (name, fallback) => Number(env[name]) || fallback;
@@ -30,8 +31,8 @@ const OPENING = 'פתח את השיחה ואמור בדיוק: שלום, כאן 
 
 const md5 = (text) => createHash('md5').update(text).digest('hex');
 const rand = (bytes = 8) => randomBytes(bytes).toString('hex');
-export const secrets = new Set([KEY, PASSWORD].filter((item) => item.length > 5));
-export const clean = (text) => [...secrets].reduce((out, secret) => out.replaceAll(secret, '***'), String(text)).slice(0, 300);
+addSecret(KEY);
+addSecret(PASSWORD);
 const log = (...parts) => console.log('[חי]', ...parts.map(clean));
 
 // ---------- G.711 ----------
@@ -125,7 +126,8 @@ export class Phone {
     // key הוא מפתח Gemini של המערכת. בלעדיו משתמשים במפתח של בעל השרת, עם מגבלה
     constructor ({ username, password, key = '', guest = false }) {
         Object.assign(this, { username, password, guest, ownKey: Boolean(key), key: key || KEY, lastUsed: Date.now() });
-        for (const item of [password, key]) if (item.length > 5) secrets.add(item);
+        addSecret(password);
+        addSecret(key);
         this.expected = [];
         // לא רושמים ביומן את מספר המערכת המלא
         this.name = `${username.slice(-5)}`;
@@ -330,7 +332,7 @@ class Call {
         this.id = invite.get('call-id');
         this.tag = rand(5);
         this.caller = (/sip:([^@;>]+)/.exec(invite.get('from'))?.[1] ?? '').replace(/\D/g, '') || 'חסוי';
-        this.context = { ...sip.contextFor(this.caller), caller: this.caller };
+        this.context = { ...sip.contextFor(this.caller), caller: this.caller, turn: 0 };
         this.tools = [];
         this.startedAt = Date.now();
         this.output = [];
@@ -441,6 +443,7 @@ class Call {
         if (from.address !== this.remote.address && !this.sip.addresses.includes(from.address)) return;
         this.remote = from;
         const type = data[1] & 0x7f;
+        if (this.events && type === this.events) return this.key(data);
         if (type !== this.codec) return;
         this.lastHeard = Date.now();
         this.received++;
@@ -452,6 +455,33 @@ class Call {
         for (let i = 0; i < payload.length; i++) pcm.writeInt16LE(table[payload[i]], i * 2);
         if (this.ready) this.sendAudio(pcm);
         else if (this.waiting.push(pcm) > 100) this.waiting.shift();
+    }
+
+    // הקשות במקלדת. סיסמה שהוקשה נשארת בשרת, ו-Gemini מקבל רק הודעה שהיא התקבלה
+    key (data) {
+        const stamp = data.readUInt32BE(4);
+        const event = data[12];
+        if (stamp === this.lastKey || event > 11) return;
+        this.lastKey = stamp;
+        this.lastHeard = Date.now();
+        const digit = '0123456789*#'[event];
+        clearTimeout(this.keysDone);
+        if (digit !== '#') this.keys = ((this.keys ?? '') + digit).slice(0, 40);
+        this.keysDone = setTimeout(() => this.keysReady(), digit === '#' ? 0 : 4000);
+    }
+
+    keysReady () {
+        const keys = this.keys ?? '';
+        this.keys = '';
+        if (!keys || this.ended || !this.ready) return;
+        this.context.turn++;
+        let text = `[המתקשר הקיש: ${keys}]`;
+        if (this.context.wantPassword) {
+            this.context.typedPassword = keys;
+            this.context.wantPassword = false;
+            text = '[המתקשר הקיש את הסיסמה והיא שמורה בשרת. הפעל עכשיו yemot_login בלי סיסמה]';
+        }
+        this.ws.send(JSON.stringify({ realtimeInput: { text } }));
     }
 
     sendAudio (pcm) {
@@ -497,7 +527,7 @@ class Call {
             this.output.push(audio);
             this.outputBytes += audio.length;
         }
-        if (content.turnComplete) { this.flush = true; this.turns++; }
+        if (content.turnComplete) { this.flush = true; this.turns++; this.context.turn++; }
     }
 
     async useTools (requests) {
@@ -539,7 +569,8 @@ class Call {
     end (reason, sendBye) {
         if (this.ended) return;
         this.ended = true;
-        for (const timer of [this.resend, this.limit]) clearTimeout(timer);
+        for (const timer of [this.resend, this.limit, this.keysDone]) clearTimeout(timer);
+        this.context.admin = this.context.typedPassword = null;
         for (const timer of [this.player, this.watch]) clearInterval(timer);
         try { this.ws?.close(); } catch {}
         try { this.rtp?.close(); } catch {}
@@ -587,7 +618,8 @@ export const liveReady = () => phone ? phone.ready() : Promise.resolve(false);
 export const liveExpect = (caller, context) => phone?.expect(caller, context);
 export const phoneBusy = (item) => [...calls.values()].some((call) => call.sip === item);
 
-function liveSetup (context) {
+export const liveUrl = () => `${LIVE_URL}?key=${KEY}`;
+export function liveSetup (context) {
     return { setup: {
         model: `models/${MODEL}`,
         generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } } } },
@@ -595,37 +627,4 @@ function liveSetup (context) {
         tools: [{ functionDeclarations: declarations(context) }],
         realtimeInputConfig: { automaticActivityDetection: { startOfSpeechSensitivity: 'START_SENSITIVITY_LOW', endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH', prefixPaddingMs: 200, silenceDurationMs: SILENCE_MS } }
     } };
-}
-
-// בדיקה מול השירות האמיתי: שואל בכתב שאלה שמחייבת כלי, ורושם אם הכלי הופעל וחזר קול
-export function liveSelfTest (question) {
-    return new Promise((resolve) => {
-        const context = { caller: '', info: 'המשרד פתוח בימים ראשון עד חמישי, מתשע עד אחת' };
-        const result = { tools: [], audio: 0, setup: false };
-        const ws = new WebSocket(`${LIVE_URL}?key=${KEY}`);
-        const finish = (note) => { clearTimeout(timer); ws.close(); resolve(`${note} ${JSON.stringify(result)}`); };
-        const timer = setTimeout(() => finish('זמן הבדיקה נגמר'), 25_000);
-        ws.binaryType = 'arraybuffer';
-        const setup = liveSetup(context);
-        setup.setup.outputAudioTranscription = {};
-        ws.onopen = () => ws.send(JSON.stringify(setup));
-        ws.onclose = ({ code, reason }) => finish(`נסגר ${code} ${clean(reason ?? '')}`);
-        ws.onerror = () => {};
-        ws.onmessage = async ({ data }) => {
-            const message = JSON.parse(typeof data === 'string' ? data : Buffer.from(data).toString());
-            if (message.setupComplete) { result.setup = true; ws.send(JSON.stringify({ realtimeInput: { text: question } })); }
-            if (message.toolCall?.functionCalls) {
-                const functionResponses = [];
-                for (const { id, name, args } of message.toolCall.functionCalls) {
-                    result.tools.push(`${name} ${JSON.stringify(args)}`);
-                    functionResponses.push({ id, name, response: await runTool(name, args, context) });
-                }
-                ws.send(JSON.stringify({ toolResponse: { functionResponses } }));
-            }
-            const content = message.serverContent;
-            if (content?.modelTurn) result.audio++;
-            if (content?.outputTranscription?.text) result.text = (result.text ?? '') + content.outputTranscription.text;
-            if (content?.turnComplete && (result.audio > 0)) { if (result.tools.length || !/בודק/.test(result.text ?? '')) finish('הסתיים'); }
-        };
-    });
 }
