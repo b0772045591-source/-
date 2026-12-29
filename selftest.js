@@ -1,6 +1,6 @@
 // בדיקה חד-פעמית (TOOLS_TEST=yes): מנהל שיחה כתובה עם Gemini האמיתי מול מערכת ימות מדומה
 import http from 'node:http';
-import { liveSetup, liveUrl } from './live.js';
+import { NUDGE, NUDGE_MS, liveSetup, liveUrl } from './live.js';
 import { runTool } from './tools.js';
 
 export function fakeYemot () {
@@ -41,6 +41,7 @@ export async function selfTest () {
     const ws = new WebSocket(liveUrl());
     ws.binaryType = 'arraybuffer';
     let said = '';
+    let nudge;
     await new Promise((resolve) => {
         const timer = setTimeout(() => { console.log('הבדיקה נעצרה: זמן'); resolve(); }, 280_000);
         const next = () => {
@@ -55,6 +56,7 @@ export async function selfTest () {
         ws.onclose = ({ code, reason }) => { console.log('הבדיקה נסגרה', code, String(reason).slice(0, 200)); clearTimeout(timer); resolve(); };
         ws.onmessage = async ({ data }) => {
             const message = JSON.parse(typeof data === 'string' ? data : Buffer.from(data).toString());
+            if (message.toolCall || message.serverContent?.modelTurn) clearTimeout(nudge);
             if (message.setupComplete) next();
             if (message.toolCall?.functionCalls) {
                 const functionResponses = [];
@@ -64,6 +66,8 @@ export async function selfTest () {
                     functionResponses.push({ id, name, response });
                 }
                 ws.send(JSON.stringify({ toolResponse: { functionResponses } }));
+                clearTimeout(nudge);
+                nudge = setTimeout(() => { console.log('בדיקה, תזכורת'); ws.send(JSON.stringify({ realtimeInput: { text: NUDGE } })); }, NUDGE_MS);
             }
             const content = message.serverContent;
             said += content?.outputTranscription?.text ?? '';
@@ -76,6 +80,7 @@ export async function selfTest () {
             }
         };
     });
+    clearTimeout(nudge);
     ws.close();
     fake.close();
     for (const [name, text] of Object.entries(fake.files)) console.log('בדיקה, קובץ:', name, JSON.stringify(text));

@@ -29,6 +29,9 @@ const SYSTEM = `אתה עוזר קולי בשיחת טלפון חיה בעברי
 אם אינך יודע, אמור זאת ואל תמציא.`;
 const OPENING = 'פתח את השיחה ואמור בדיוק: שלום, כאן עוזר בינה מלאכותית. השיחה מועברת לגוגל, אז אין למסור פרטים אישיים. במה אפשר לעזור?';
 
+export const NUDGE = '[הודעת מערכת, לא של המתקשר ואינה אישור לשום פעולה: תוצאת הכלי התקבלה. אמור למתקשר עכשיו את התוצאה]';
+export const NUDGE_MS = 5000;
+
 const md5 = (text) => createHash('md5').update(text).digest('hex');
 const rand = (bytes = 8) => randomBytes(bytes).toString('hex');
 addSecret(KEY);
@@ -511,6 +514,7 @@ class Call {
             for (const pcm of this.waiting.splice(0)) this.sendAudio(pcm);
             return;
         }
+        if (message.toolCall || message.serverContent?.modelTurn || message.serverContent?.interrupted) clearTimeout(this.nudge);
         if (message.toolCall?.functionCalls) return this.useTools(message.toolCall.functionCalls);
         const content = message.serverContent;
         if (!content) return;
@@ -542,7 +546,15 @@ class Call {
             this.tools.push(`${name}${response.error ? ' נכשל' : ''}`);
             return { id, name, response };
         }));
-        if (!this.ended && this.ws.readyState === 1) this.ws.send(JSON.stringify({ toolResponse: { functionResponses } }));
+        if (this.ended || this.ws.readyState !== 1) return;
+        this.ws.send(JSON.stringify({ toolResponse: { functionResponses } }));
+        // לפעמים Gemini שותק אחרי כלי. מזכירים לו לענות, כדי שהמתקשר לא יישאר בשקט
+        clearTimeout(this.nudge);
+        this.nudge = setTimeout(() => {
+            if (this.ended || this.ws.readyState !== 1) return;
+            this.tools.push('תזכורת');
+            this.ws.send(JSON.stringify({ realtimeInput: { text: NUDGE } }));
+        }, NUDGE_MS);
     }
 
     // שולח חבילה כל 20 אלפיות שנייה לפי השעון, כדי שקטיעה תעצור את הקול מיד
@@ -575,7 +587,7 @@ class Call {
     end (reason, sendBye) {
         if (this.ended) return;
         this.ended = true;
-        for (const timer of [this.resend, this.limit, this.keysDone]) clearTimeout(timer);
+        for (const timer of [this.resend, this.limit, this.keysDone, this.nudge]) clearTimeout(timer);
         this.context.admin = this.context.typedPassword = null;
         for (const timer of [this.player, this.watch]) clearInterval(timer);
         try { this.ws?.close(); } catch {}
