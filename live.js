@@ -491,6 +491,7 @@ class Call {
         limits.total += used;
         limits.phones.set(this.caller, (limits.phones.get(this.caller) ?? 0) + used);
         log(`שיחה הסתיימה: ${reason}, ${Math.round(used / 1000)} שניות, קול ראשון תוך ${this.firstAudio ?? 'לא התקבל'}, תשובות ${this.turns}, קטיעות ${this.interruptions}, חבילות קול שהתקבלו ${this.received}`);
+        onCallEnd();
     }
 
     bye () {
@@ -511,7 +512,9 @@ class Call {
 
 export const liveConfigured = () => Boolean(USER && PASSWORD && KEY);
 
-export async function startLive () {
+let onCallEnd = () => {};
+export async function startLive (callback) {
+    if (callback) onCallEnd = callback;
     if (!liveConfigured()) return log('השיחה החיה כבויה: חסרים SIP_USERNAME או SIP_PASSWORD');
     phone = new Phone();
     try { await phone.start(); } catch (error) { log('הפעלה נכשלה:', error.message); phone = null; }

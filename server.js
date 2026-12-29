@@ -528,6 +528,25 @@ liveRouter.all('/', async (call) => {
     return call.go_to_folder(`/${LIVE_EXT}/1`);
 });
 
+// רושם ביומן את יתרת היחידות ואת החיובים האחרונים, כדי לראות אם הקו צורך יחידות
+let lastUnits = null;
+async function checkUnits (when, details = false) {
+    if (!yemotReady) return;
+    try {
+        const session = await yemotCommand('GetSession', {});
+        const units = Number(session.units);
+        console.log(`יחידות (${when}): ${session.units ?? `לא נמצא, שדות: ${Object.keys(session).join(',')}`}${lastUnits !== null && units !== lastUnits ? `, שינוי של ${(units - lastUnits).toFixed(2)}` : ''}`);
+        if (Number.isFinite(units)) lastUnits = units;
+        if (!details) return;
+        const data = await yemotCommand('GetTransactions', { first: '0', limit: '15' });
+        const list = data.transactions ?? [];
+        console.log(`חיובים אחרונים: ${list.length || `אין, שדות: ${Object.keys(data).join(',')}`}`);
+        for (const item of list) console.log('חיוב:', JSON.stringify(item).replace(/\d{9,}/g, (n) => `***${n.slice(-3)}`).slice(0, 260));
+    } catch (error) {
+        console.error('בדיקת היחידות נכשלה:', error.message);
+    }
+}
+
 // יוצר את שלוחות השיחה החיה, ולא נוגע בשלוחה שכבר יש בה הגדרות אחרות
 async function setupLiveExtensions () {
     if (!yemotReady || !/^\d+$/.test(LIVE_EXT)) return;
@@ -570,7 +589,8 @@ app.listen(PORT, async () => {
     await checkYemot();
     await setupHandsFree();
     await setupLiveExtensions();
-    await startLive();
+    await startLive(() => setTimeout(() => checkUnits('אחרי שיחה חיה'), 60_000));
+    await checkUnits('בהפעלה', true);
     if (!GEMINI_API_KEY) return;
     // בדיקה קצרה בהפעלה, כדי שתקלה במפתח תופיע ביומן עוד לפני השיחה הראשונה
     const start = Date.now();
