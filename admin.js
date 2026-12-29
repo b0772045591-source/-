@@ -159,14 +159,14 @@ async function prepare ({ extension, settings, mode, text_file: file, text }, co
     if (replace) mustSay.push(`${label(folder)} כבר תפוסה: ${name}. ההגדרות שלה יוחלפו, ויישמר גיבוי.`);
     else if (current?.trim()) mustSay.push(`${label(folder)} כבר קיימת: ${name}. השינוי יתווסף אליה.`);
     if (context.pending.replacesText) mustSay.push('הטקסט שמוקרא בה היום יוחלף, ויישמר גיבוי.');
-    if (PAID[type]) mustSay.push(`${PAID[type]}.`);
+    const question = `${PAID[type] ? `שים לב, הסוג הזה ${PAID[type].replace(/^סוג זה /, '')}. ` : ''}האם לשמור?`;
     return {
         saved: false,
         extension: label(folder),
         new_settings: show(wanted),
         ...(body ? { text_to_read: body, text_file: textFile } : {}),
         ...(mustSay.length ? { must_say_first: mustSay.join(' ') } : {}),
-        next: `עוד לא נשמר. ${mustSay.length ? 'פתח במשפט שב-must_say_first, במלואו. אחר כך ' : ''}ספר במשפט אחד מה יוגדר, ושאל אם לשמור. רק אחרי שיענה כן, הפעל yemot_save_extension`
+        next: `עוד לא נשמר. ${mustSay.length ? 'פתח במשפט שב-must_say_first, במלואו. אחר כך ' : ''}ספר במשפט אחד מה יוגדר, וסיים בדיוק במילים: "${question}" רק אחרי שיענה כן, הפעל yemot_save_extension`
     };
 }
 
