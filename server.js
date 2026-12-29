@@ -639,7 +639,7 @@ app.listen(PORT, async () => {
     await startLive(() => setTimeout(() => checkUnits('אחרי שיחה חיה'), 60_000));
     await checkUnits('בהפעלה', process.env.UNITS_DETAILS === 'yes');
     if (process.env.TOOLS_TEST === 'yes') {
-        for (const [name, args] of [['get_zmanim', { city: 'ביתר עילית', city_english: 'Betar Illit' }], ['get_zmanim', { city: 'מודיעין עילית', city_english: "Modi'in Illit" }], ['get_zmanim', { city: 'אלעד', city_english: 'Elad' }], ['get_weather', { city: 'בית שמש', city_english: 'Bet Shemesh' }], ['get_bus_arrivals', { stop_code: '1492' }], ['get_bus_arrivals', { stop_code: '21271' }]]) {
+        for (const [name, args] of [['get_zmanim', { city: 'ביתר עילית', city_english: 'Betar Illit' }], ['get_zmanim', { city: 'מודיעין עילית', city_english: "Modi'in Illit" }], ['get_zmanim', { city: 'אלעד', city_english: 'Elad' }], ['get_weather', { city: 'בית שמש', city_english: 'Bet Shemesh' }], ['get_bus_arrivals', { stop_code: '1492' }], ['get_zmanim', { city: 'ירושלים' }], ['get_zmanim', { city: 'קצרין', city_english: 'Katzrin' }], ['get_zmanim', { city: 'ניו יורק', city_english: 'New York', country: 'US' }]]) {
             console.log(`בדיקת כלי ${name}:`, JSON.stringify(await runTool(name, args, {})).slice(0, 700));
         }
     }
