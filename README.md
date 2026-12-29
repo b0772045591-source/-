@@ -41,6 +41,41 @@ api_wait_answer_music_on_hold=yes
 2. ב-Render מגדירים `SIP_USERNAME` ו-`SIP_PASSWORD` של החשבון, ו-`LIVE_EXT=998`.
 השרת יוצר לבד את שלוחות 998 ו-998/1. מגבלות: `LIVE_MAX_CALLS`, `LIVE_CALL_MINUTES`, `LIVE_PHONE_DAILY_MINUTES`, `LIVE_LINE_DAILY_MINUTES`.
 
+### מה אפשר לשאול בשיחה החיה
+- שעה, תאריך לועזי ועברי
+- מזג אוויר לפי עיר (Open-Meteo)
+- זמני היום לפי עיר (Hebcal, ברישיון CC BY 4.0). החישוב אינו תחליף ללוח מקומי
+- אוטובוסים קרובים לפי מספר תחנה (curlbus.app)
+- מידע שלכם: כותבים אותו בקובץ `info.ini` בתוך השלוחה, בשפה חופשית. שורה שמתחילה ב-`;` אינה נמסרת. שינוי נקלט תוך כ-3 דקות
+- השארת הודעה למייל: מגדירים `MAIL_WEBHOOK`, ראו למטה
+
+### הודעות למייל
+ב-https://script.google.com יוצרים פרויקט, מדביקים, ופורסים כאפליקציית אינטרנט (ביצוע: אני, גישה: כולם):
+
+```js
+function doPost(e) {
+  var m = JSON.parse(e.postData.contents);
+  MailApp.sendEmail(Session.getEffectiveUser().getEmail(), String(m.subject).slice(0, 200), String(m.body).slice(0, 5000));
+  return ContentService.createTextOutput('ok');
+}
+```
+
+את הכתובת שמסתיימת ב-`/exec` שמים ב-Render במשתנה `MAIL_WEBHOOK`. הכתובת סודית: מי שמחזיק בה יכול לשלוח הודעות למייל.
+
+### חיבור מערכות נוספות
+מגדירים ב-Render משתנה `JOIN_CODE` אקראי. בכל מערכת ימות, בקובץ ext.ini של שלוחה ריקה:
+
+```
+type=api
+api_link=https://השרת-שלך/join/הקוד
+api_url_post=yes
+api_say_tts=no
+api_add_0=token=מפתח API של ימות המשיח
+```
+
+רשות: `api_add_1=gemini=מפתח Gemini נפרד`, `api_add_2=mail=כתובת הסקריפט למייל`.
+השרת פותח במערכת חשבון SIP בשם live-line ושלוחה פנימית `7390`. בלי מפתח Gemini נפרד המערכת משתמשת במכסה של בעל השרת, עד `LIVE_GUEST_DAILY_MINUTES` דקות ביום (60). הטוקן נשמר בזיכרון בלבד.
+
 ## שימוש
 מדברים אחרי ההודעה וממתינים לתשובה. 0 וסולמית מתחילים שיחה חדשה. ניתוק מוחק את השיחה מזיכרון השרת.
 

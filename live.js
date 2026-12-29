@@ -2,6 +2,7 @@
 import dgram from 'node:dgram';
 import dns from 'node:dns/promises';
 import { createHash, randomBytes } from 'node:crypto';
+import { declarations, runTool, toolGuide } from './tools.js';
 
 const env = process.env;
 const num = (name, fallback) => Number(env[name]) || fallback;
@@ -13,21 +14,24 @@ const KEY = (env.GEMINI_API_KEY || '').trim();
 const LIVE_URL = env.GEMINI_LIVE_URL || 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 const MODEL = env.LIVE_MODEL || 'gemini-3.8-live';
 const VOICE = env.GEMINI_VOICE || 'Charon';
-const MAX_CALLS = num('LIVE_MAX_CALLS', 3);
+const MAX_CALLS = num('LIVE_MAX_CALLS', 3); // שיחות במקביל על המפתח של בעל השרת
+const MAX_ALL_CALLS = num('LIVE_MAX_ALL_CALLS', 5); // כל השיחות בשרת
 const MAX_CALL_MS = num('LIVE_CALL_MINUTES', 14) * 60_000;
 const PHONE_DAILY_MS = num('LIVE_PHONE_DAILY_MINUTES', 20) * 60_000;
 const LINE_DAILY_MS = num('LIVE_LINE_DAILY_MINUTES', 180) * 60_000;
+const GUEST_DAILY_MS = num('LIVE_GUEST_DAILY_MINUTES', 60) * 60_000; // למערכת אחרת שמשתמשת במפתח של בעל השרת
 const SILENCE_MS = num('LIVE_SILENCE_MS', 600);
 
 const SYSTEM = `אתה עוזר קולי בשיחת טלפון חיה בעברית. דבר בעברית טבעית וברורה, בקצרה, בדרך כלל משפט עד שלושה.
 המתקשר יכול לקטוע אותך. כשזה קורה, הקשב וענה למה שאמר עכשיו. אל תקריא כתובות, סימנים או רשימות ארוכות.
 המאזינים שומרי תורה ומצוות. דבר בשפה נקייה ומכובדת, אל תפסוק הלכה והפנה לרב מוסמך. בענייני רפואה הפנה לרופא.
-אין לך גישה לאינטרנט. אם אינך יודע או שהמידע עשוי להשתנות, אמור זאת ואל תמציא.`;
+אם אינך יודע, אמור זאת ואל תמציא.`;
 const OPENING = 'פתח את השיחה ואמור בדיוק: שלום, כאן עוזר בינה מלאכותית. השיחה מועברת לגוגל, אז אין למסור פרטים אישיים. במה אפשר לעזור?';
 
 const md5 = (text) => createHash('md5').update(text).digest('hex');
 const rand = (bytes = 8) => randomBytes(bytes).toString('hex');
-const clean = (text) => [KEY, PASSWORD].filter(Boolean).reduce((out, secret) => out.replaceAll(secret, '***'), String(text)).slice(0, 300);
+export const secrets = new Set([KEY, PASSWORD].filter((item) => item.length > 5));
+export const clean = (text) => [...secrets].reduce((out, secret) => out.replaceAll(secret, '***'), String(text)).slice(0, 300);
 const log = (...parts) => console.log('[חי]', ...parts.map(clean));
 
 // ---------- G.711 ----------
@@ -87,10 +91,10 @@ function makeDownsampler (codec) {
 }
 
 // ---------- שימוש יומי ----------
-let usage = { day: '', total: 0, phones: new Map() };
+let usage = { day: '', shared: 0, systems: new Map(), phones: new Map() };
 function today () {
     const day = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
-    if (usage.day !== day) usage = { day, total: 0, phones: new Map() };
+    if (usage.day !== day) usage = { day, shared: 0, systems: new Map(), phones: new Map() };
     return usage;
 }
 
@@ -117,7 +121,16 @@ function parse (data) {
 let phone = null;
 const calls = new Map();
 
-class Phone {
+export class Phone {
+    // key הוא מפתח Gemini של המערכת. בלעדיו משתמשים במפתח של בעל השרת, עם מגבלה
+    constructor ({ username, password, key = '', guest = false }) {
+        Object.assign(this, { username, password, guest, ownKey: Boolean(key), key: key || KEY, lastUsed: Date.now() });
+        for (const item of [password, key]) if (item.length > 5) secrets.add(item);
+        this.expected = [];
+        // לא רושמים ביומן את מספר המערכת המלא
+        this.name = `${username.slice(-5)}`;
+    }
+
     async start () {
         this.addresses = (await dns.lookup(HOST, { all: true, family: 4 })).map((item) => item.address);
         this.server = this.addresses[0];
@@ -138,21 +151,53 @@ class Phone {
         await new Promise((resolve) => this.socket.bind(0, resolve));
         this.publicPort = this.socket.address().port;
         this.register();
-        setInterval(() => this.socket.send('\r\n\r\n', SIP_PORT, this.server), 20_000).unref();
+        this.keepAlive = setInterval(() => this.socket.send('\r\n\r\n', SIP_PORT, this.server), 20_000);
+        this.keepAlive.unref();
     }
 
-    contact () { return `<sip:${USER}@${this.publicIp}:${this.publicPort}>`; }
+    stop () {
+        this.stopped = true;
+        clearTimeout(this.timer);
+        clearInterval(this.keepAlive);
+        this.waiters.splice(0).forEach((resolve) => resolve(false));
+        try { this.socket.close(); } catch {}
+    }
+
+    // השלוחה מודיעה מראש מי עומד להיכנס ועם איזה מידע, כי שיחת ה-SIP עצמה לא מוסרת זאת
+    expect (caller, context) {
+        this.expected = this.expected.filter((item) => Date.now() - item.time < 60_000);
+        this.expected.push({ caller: String(caller ?? '').replace(/\D/g, ''), context, time: Date.now() });
+    }
+
+    contextFor (caller) {
+        const at = this.expected.findIndex((item) => item.caller && item.caller.slice(-9) === caller.slice(-9));
+        const [item] = this.expected.splice(at < 0 ? -1 : at, 1);
+        return item?.context ?? {};
+    }
+
+    // ממתין שהחיבור לימות יהיה מוכן, למשל אחרי שהשרת התעורר
+    ready (timeoutMs = 6000) {
+        this.lastUsed = Date.now();
+        if (this.registered) return Promise.resolve(true);
+        return new Promise((resolve) => {
+            this.waiters.push(resolve);
+            setTimeout(() => resolve(this.registered), timeoutMs);
+        });
+    }
+
+    contact () { return `<sip:${this.username}@${this.publicIp}:${this.publicPort}>`; }
     send (text, to) { this.socket.send(Buffer.from(text), to?.port ?? SIP_PORT, to?.address ?? this.server); }
 
     register (challenge, isProxy) {
+        if (this.stopped) return;
         clearTimeout(this.timer);
         const uri = `sip:${HOST}`;
         const lines = [
             `REGISTER ${uri} SIP/2.0`,
             `Via: SIP/2.0/UDP ${this.publicIp}:${this.publicPort};branch=z9hG4bK${rand()};rport`,
             'Max-Forwards: 70',
-            `From: <sip:${USER}@${HOST}>;tag=${this.tag}`,
-            `To: <sip:${USER}@${HOST}>`,
+            `From: <sip:${this.username}@${HOST}>;tag=${this.tag}`,
+            `To: <sip:${this.username}@${HOST}>`,
             `Call-ID: ${this.callId}`,
             `CSeq: ${++this.cseq} REGISTER`,
             `Contact: ${this.contact()}`,
@@ -170,9 +215,9 @@ class Phone {
         const field = (name) => new RegExp(`${name}="?([^",]+)"?`, 'i').exec(challenge)?.[1];
         const realm = field('realm');
         const nonce = field('nonce');
-        const ha1 = md5(`${USER}:${realm}:${PASSWORD}`);
+        const ha1 = md5(`${this.username}:${realm}:${this.password}`);
         const ha2 = md5(`${method}:${uri}`);
-        let out = `Digest username="${USER}", realm="${realm}", nonce="${nonce}", uri="${uri}", algorithm=MD5`;
+        let out = `Digest username="${this.username}", realm="${realm}", nonce="${nonce}", uri="${uri}", algorithm=MD5`;
         if (/qop=/.test(challenge)) {
             const cnonce = rand();
             out += `, response="${md5(`${ha1}:${nonce}:00000001:${cnonce}:auth:${ha2}`)}", qop=auth, nc=00000001, cnonce="${cnonce}"`;
@@ -182,7 +227,7 @@ class Phone {
     }
 
     setRegistered (value, reason) {
-        if (value !== this.registered || reason !== this.reason) log(value ? 'מחובר לימות המשיח וממתין לשיחות' : `לא מחובר לימות המשיח: ${reason}`);
+        if (value !== this.registered || reason !== this.reason) log(this.name, value ? 'מחובר לימות המשיח וממתין לשיחות' : `לא מחובר לימות המשיח: ${reason}`);
         this.registered = value;
         this.reason = reason;
         if (value) this.waiters.splice(0).forEach((resolve) => resolve(true));
@@ -285,6 +330,8 @@ class Call {
         this.id = invite.get('call-id');
         this.tag = rand(5);
         this.caller = (/sip:([^@;>]+)/.exec(invite.get('from'))?.[1] ?? '').replace(/\D/g, '') || 'חסוי';
+        this.context = { ...sip.contextFor(this.caller), caller: this.caller };
+        this.tools = [];
         this.startedAt = Date.now();
         this.output = [];
         this.outputBytes = 0;
@@ -306,9 +353,16 @@ class Call {
 
     async answer () {
         const limits = today();
-        const active = [...calls.values()].filter((call) => call.counted).length;
-        if (active >= MAX_CALLS) { log('הקו מלא'); return this.refuse(486, 'Busy Here'); }
-        const left = Math.min(PHONE_DAILY_MS - (limits.phones.get(this.caller) ?? 0), LINE_DAILY_MS - limits.total);
+        const active = [...calls.values()].filter((call) => call.counted);
+        const shared = !this.sip.ownKey;
+        this.sip.lastUsed = Date.now();
+        if (active.length >= MAX_ALL_CALLS || (shared && active.filter((call) => !call.sip.ownKey).length >= MAX_CALLS)) { log('הקו מלא'); return this.refuse(486, 'Busy Here'); }
+        this.usageKey = `${this.sip.username}/${this.caller}`;
+        const left = Math.min(
+            PHONE_DAILY_MS - (limits.phones.get(this.usageKey) ?? 0),
+            shared ? LINE_DAILY_MS - limits.shared : Infinity,
+            shared && this.sip.guest ? GUEST_DAILY_MS - (limits.systems.get(this.sip.username) ?? 0) : Infinity
+        );
         if (left <= 0) { log('הגיעו למגבלה היומית'); return this.refuse(486, 'Busy Here'); }
         if (!this.readOffer(this.request.body)) { log('הצעת הקול לא נתמכת. יש לכבות הצפנה בחשבון ה-SIP'); return this.refuse(488, 'Not Acceptable Here'); }
         this.counted = true;
@@ -405,12 +459,13 @@ class Call {
     }
 
     connect () {
-        this.ws = new WebSocket(`${LIVE_URL}?key=${KEY}`);
+        this.ws = new WebSocket(`${LIVE_URL}?key=${this.sip.key}`);
         this.ws.binaryType = 'arraybuffer';
         this.ws.onopen = () => this.ws.send(JSON.stringify({ setup: {
             model: `models/${MODEL}`,
             generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } } } },
-            systemInstruction: { parts: [{ text: SYSTEM }] },
+            systemInstruction: { parts: [{ text: `${SYSTEM}\n${toolGuide(this.context)}` }] },
+            tools: [{ functionDeclarations: declarations(this.context) }],
             realtimeInputConfig: { automaticActivityDetection: { startOfSpeechSensitivity: 'START_SENSITIVITY_LOW', endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH', prefixPaddingMs: 200, silenceDurationMs: SILENCE_MS } }
         } }));
         this.ws.onmessage = ({ data }) => {
@@ -432,6 +487,7 @@ class Call {
             for (const pcm of this.waiting.splice(0)) this.sendAudio(pcm);
             return;
         }
+        if (message.toolCall?.functionCalls) return this.useTools(message.toolCall.functionCalls);
         const content = message.serverContent;
         if (!content) return;
         if (content.interrupted) {
@@ -448,6 +504,15 @@ class Call {
             this.outputBytes += audio.length;
         }
         if (content.turnComplete) { this.flush = true; this.turns++; }
+    }
+
+    async useTools (requests) {
+        const functionResponses = await Promise.all(requests.map(async ({ id, name, args }) => {
+            const response = await runTool(name, args, this.context);
+            this.tools.push(`${name}${response.error ? ' נכשל' : ''}`);
+            return { id, name, response };
+        }));
+        if (!this.ended && this.ws.readyState === 1) this.ws.send(JSON.stringify({ toolResponse: { functionResponses } }));
     }
 
     // שולח חבילה כל 20 אלפיות שנייה לפי השעון, כדי שקטיעה תעצור את הקול מיד
@@ -488,10 +553,14 @@ class Call {
         calls.delete(this.id);
         const used = Date.now() - this.startedAt;
         const limits = today();
-        limits.total += used;
-        limits.phones.set(this.caller, (limits.phones.get(this.caller) ?? 0) + used);
-        log(`שיחה הסתיימה: ${reason}, ${Math.round(used / 1000)} שניות, קול ראשון תוך ${this.firstAudio ?? 'לא התקבל'}, תשובות ${this.turns}, קטיעות ${this.interruptions}, חבילות קול שהתקבלו ${this.received}`);
-        onCallEnd();
+        if (this.counted) {
+            if (!this.sip.ownKey) limits.shared += used;
+            limits.systems.set(this.sip.username, (limits.systems.get(this.sip.username) ?? 0) + used);
+            limits.phones.set(this.usageKey, (limits.phones.get(this.usageKey) ?? 0) + used);
+        }
+        this.sip.lastUsed = Date.now();
+        log(this.sip.name, `שיחה הסתיימה: ${reason}, ${Math.round(used / 1000)} שניות, קול ראשון תוך ${this.firstAudio ?? 'לא התקבל'}, תשובות ${this.turns}, קטיעות ${this.interruptions}, חבילות קול שהתקבלו ${this.received}${this.tools.length ? `, כלים: ${this.tools.join(', ')}` : ''}`);
+        if (!this.sip.guest) onCallEnd();
     }
 
     bye () {
@@ -516,16 +585,10 @@ let onCallEnd = () => {};
 export async function startLive (callback) {
     if (callback) onCallEnd = callback;
     if (!liveConfigured()) return log('השיחה החיה כבויה: חסרים SIP_USERNAME או SIP_PASSWORD');
-    phone = new Phone();
+    phone = new Phone({ username: USER, password: PASSWORD });
     try { await phone.start(); } catch (error) { log('הפעלה נכשלה:', error.message); phone = null; }
 }
 
-// ממתין שהחיבור לימות יהיה מוכן, למשל אחרי שהשרת התעורר
-export function liveReady (timeoutMs = 6000) {
-    if (!phone) return Promise.resolve(false);
-    if (phone.registered) return Promise.resolve(true);
-    return new Promise((resolve) => {
-        phone.waiters.push(resolve);
-        setTimeout(() => resolve(phone.registered), timeoutMs);
-    });
-}
+export const liveReady = () => phone ? phone.ready() : Promise.resolve(false);
+export const liveExpect = (caller, context) => phone?.expect(caller, context);
+export const phoneBusy = (item) => [...calls.values()].some((call) => call.sip === item);

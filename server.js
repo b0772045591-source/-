@@ -1,5 +1,7 @@
 import express from 'express';
-import { liveConfigured, liveReady, startLive } from './live.js';
+import { liveConfigured, liveExpect, liveReady, startLive } from './live.js';
+import { cleanInfo, runTool, validMail } from './tools.js';
+import { joinSystem } from './systems.js';
 import { YemotRouter } from 'yemot-router2';
 
 const { GEMINI_API_KEY, LINE_SECRET, ALLOWED_PHONES = '' } = process.env;
@@ -524,8 +526,39 @@ const liveRouter = YemotRouter({
 });
 liveRouter.all('/', async (call) => {
     if (!openToAll && !allowed.has(digits(call.phone))) return call.id_list_message(toMessages('המספר שלך אינו מורשה בקו זה'));
-    if (!await liveReady()) return call.id_list_message(toMessages('השיחה החיה אינה זמינה כרגע. נסו שוב בעוד דקה'));
+    const [ready, info] = await Promise.all([liveReady(), readLiveInfo()]);
+    if (!ready) return call.id_list_message(toMessages('השיחה החיה אינה זמינה כרגע. נסו שוב בעוד דקה'));
+    liveExpect(call.phone, { info, mail: validMail(MAIL_WEBHOOK) ? MAIL_WEBHOOK : '' });
     return call.go_to_folder(`/${LIVE_EXT}/1`);
+});
+
+const MAIL_WEBHOOK = (process.env.MAIL_WEBHOOK || '').trim();
+
+// המידע שהעוזר מוסר למתקשרים, מתוך הקובץ info.ini בשלוחה. נשמר בזיכרון 3 דקות
+let liveInfo = { text: '', time: 0 };
+async function readLiveInfo () {
+    if (!yemotReady || Date.now() - liveInfo.time < 180_000) return liveInfo.text;
+    try {
+        const res = await fetch(await yemotUrl('GetTextFile', { what: `ivr2:/${LIVE_EXT}/info.ini` }), { signal: AbortSignal.timeout(5000) });
+        liveInfo = { text: cleanInfo((await res.json()).contents), time: Date.now() };
+    } catch (error) {
+        console.error('קריאת המידע לשיחה החיה נכשלה:', error.message);
+    }
+    return liveInfo.text;
+}
+
+// שיחה חיה למערכות אחרות: כל מערכת שולחת את הטוקן שלה מתוך ext.ini
+const JOIN_CODE = (process.env.JOIN_CODE || '').trim();
+const joinRouter = YemotRouter({
+    timeout: '2m',
+    uncaughtErrorHandler: (error, call) => {
+        console.error('שגיאה בחיבור מערכת:', error.message);
+        return call.id_list_message(toMessages('אירעה תקלה. נסו שוב מאוחר יותר'));
+    }
+});
+joinRouter.all('/', async (call) => {
+    const { folder, message } = await joinSystem({ token: call.values.token, key: call.values.gemini, extension: call.extension, mail: call.values.mail, caller: call.phone });
+    return folder ? call.go_to_folder(folder) : call.id_list_message(toMessages(message));
 });
 
 // רושם ביומן את יתרת היחידות ואת החיובים האחרונים, כדי לראות אם הקו צורך יחידות
@@ -577,6 +610,19 @@ async function setupLiveExtensions () {
             console.error(`הכנת שלוחה ${folder} נכשלה:`, error.message);
         }
     }
+    if (!liveConfigured()) return;
+    // קובץ ריק שבעל הקו ממלא בו מידע למתקשרים. לא נוגע בקובץ קיים
+    try {
+        const what = `ivr2:/${LIVE_EXT}/info.ini`;
+        const res = await fetch(await yemotUrl('GetTextFile', { what }), { signal: AbortSignal.timeout(8000) });
+        const data = await res.json();
+        if (data.responseStatus !== 'OK' && /does not exist/.test(data.message)) {
+            await yemotCommand('UploadTextFile', { what, contents: '; כאן כותבים מידע שהעוזר ימסור למתקשרים, בשפה חופשית\n; שורה שמתחילה בנקודה פסיק אינה נמסרת\n; לדוגמה: המשרד פתוח בימים ראשון עד חמישי, מתשע עד אחת\n' });
+            console.log('נוצר קובץ info.ini למידע למתקשרים');
+        }
+    } catch (error) {
+        console.error('הכנת קובץ המידע נכשלה:', error.message);
+    }
 }
 
 const app = express();
@@ -584,6 +630,7 @@ app.use(express.urlencoded({ extended: true }));
 app.get('/health', (req, res) => res.send('ok'));
 app.use(`/yemot/${encodeURIComponent(LINE_SECRET)}`, router.asExpressRouter);
 app.use(`/live/${encodeURIComponent(LINE_SECRET)}`, liveRouter.asExpressRouter);
+if (JOIN_CODE) app.use(`/join/${encodeURIComponent(JOIN_CODE)}`, joinRouter.asExpressRouter);
 app.listen(PORT, async () => {
     console.log(`השרת פועל בפורט ${PORT}, מודלים: ${MODELS.join(', ')}`);
     await checkYemot();
@@ -591,6 +638,11 @@ app.listen(PORT, async () => {
     await setupLiveExtensions();
     await startLive(() => setTimeout(() => checkUnits('אחרי שיחה חיה'), 60_000));
     await checkUnits('בהפעלה', process.env.UNITS_DETAILS === 'yes');
+    if (process.env.TOOLS_TEST === 'yes') {
+        for (const [name, args] of [['get_time', {}], ['get_weather', { city: 'ירושלים' }], ['get_weather', { city: 'בני ברק' }], ['get_zmanim', { city: 'ביתר עילית' }], ['get_bus_arrivals', { stop_code: '1492' }]]) {
+            console.log(`בדיקת כלי ${name}:`, JSON.stringify(await runTool(name, args, {})).slice(0, 700));
+        }
+    }
     if (!GEMINI_API_KEY) return;
     // בדיקה קצרה בהפעלה, כדי שתקלה במפתח תופיע ביומן עוד לפני השיחה הראשונה
     const start = Date.now();
