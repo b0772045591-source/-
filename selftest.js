@@ -34,12 +34,11 @@ export async function selfTest () {
     const fake = await fakeYemot();
     const context = { caller: 'בדיקה', turn: 0, api: fake.api };
     const lines = [
-        'אני רוצה להגדיר שלוחה במערכת ימות המשיח שלי. מספר המערכת 0771234567',
-        'הסיסמה היא ארבע שמונה שתיים תשע אחת חמש',
-        'שלוחה 3 שאנשים ישאירו בה הודעות, ושההקלטות יישמרו בשלוחה 5',
-        'לא צריך שום דבר נוסף, תעשה את זה פשוט', 'כן, תשמור',
-        'עכשיו שלוחה 5, שאפשר לשמוע בה את ההקלטות, עם סיסמה 2468', 'כן, תשמור',
-        'ושלוחה 7, שתעביר למערכת אחרת של ימות, מספר 0779876543', 'כן, תשמור'
+        'תגדיר לי שלוחה בימות המשיח. מספר המערכת 0771234567', 'הסיסמה היא 482915',
+        'שלוחה 3 שאנשים ישאירו בה הודעות, ושההקלטות יישמרו בשלוחה 5', 'כן, תשמור',
+        'שלוחה 4, שתעביר את השיחה לטלפון 0501234567', 'כן, תשמור',
+        'שלוחה 6, תפריט שמקריא: לשיעורים הקישו 1, להודעות הקישו 2', 'כן, תשמור',
+        'שלוחה 8, סקר', 'כן, תשמור'
     ];
     const ws = new WebSocket(liveUrl());
     ws.binaryType = 'arraybuffer';
@@ -71,7 +70,7 @@ export async function selfTest () {
             const content = message.serverContent;
             said += content?.outputTranscription?.text ?? '';
             if (content?.turnComplete) {
-                context.turn++;
+                if (said) context.turn++;
                 console.log('בדיקה, עוזר:', said);
                 const spoke = said;
                 said = '';

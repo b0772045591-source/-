@@ -160,6 +160,15 @@ tzintuk_admin=yes שלוחת מנהל להפעלת הצינתוק, חובה עם
 tzintuk_end=/2 או hangup לאן לעבור בסיום`,
     template_add_number: 'template_to_add=2 מספר רשימת התפוצה. end_goto=/ לאן לעבור. template_add_ok_no_say_number=yes בלי הקראת המספר',
     template_remove_number: 'template_to_remove=2 מספר רשימת התפוצה. end_goto=/ לאן לעבור. template_remove_no_ask=yes בלי שאלת אישור',
+    chapter_receive: `חלוקת פרקים למתקשרים
+receive_type=perek פרקי תהילים (ברירת מחדל). אפשר גם parash, sefer, gemara, mishnah, mishnah_perek, page
+chapter_plus=2 כמה פרקים בכל שיחה. chapter=1 הפרק הבא לחלוקה. say_thilim=no בלי השמעת הפרק. say_chapter_complete=no בלי הודעה על מספר הסבבים
+chapter_receive_end_goto=/8 לאן לעבור בסיום
+ב-page חובה page_chapter_1_end=10 הדף האחרון בפרק הראשון, וכן page_chapter_2_end וכו'`,
+    voicemail_email: `תא קולי ששולח עותק למייל
+email_address=כתובת המייל. email_title=נושא. email_address2=כתובת נוספת
+folder_move=5/7 שלוחה קיימת לשמירה, בלי לוכסן בהתחלה. record_ok=# אישור מיידי בסולמית
+voicemail_email_end_goto=/6 לאן לעבור בסיום`,
     hangup: 'אין צורך בהגדרות נוספות',
     zmanim: 'אין צורך בהגדרות נוספות. המתקשר בוחר עיר, והמערכת זוכרת אותה לפעם הבאה',
     say_hour_and_minute: 'end_goto=/ לאן לעבור בסיום',
@@ -167,11 +176,4 @@ tzintuk_end=/2 או hangup לאן לעבור בסיום`,
     queue: 'מספרי הנציגים נכתבים בקובץ queue.ini בתוך השלוחה, באתר הניהול. מכאן אפשר להגדיר רק את הסוג',
     sip: 'account_dial_number=2 מספר חשבון ה-SIP. sip_timeout=20 שניות צלצול',
     api: 'api_link=כתובת השרת. api_url_post=yes. פרמטרים קבועים: api_add_0=שם=ערך'
-};
-
-// נושא התיעוד בפורום לכל סוג
-export const DOCS = {
-    menu: 6, playfile: 7010, record: 5821, confbridge: 27, admin_login: 42, routing: 218, routing_time: 218, routing_yemot: 218, routing_1800: 218, routing_ip: 218,
-    sip: 6133, go_to_folder: 38, points_say_total: 63, last_play: 236, template_add_number: 58, template_remove_number: 58, voicemail_email: 30, toplay_time: 14,
-    chapter_receive: 47, trivia_questions: 33, queue: 6076, add_id_to_list: 589, remove_id_from_list: 2678, yemot_dialer: 2704, sending_sms_and_return: 2616
 };

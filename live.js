@@ -522,12 +522,18 @@ class Call {
         }
         for (const part of content.modelTurn?.parts ?? []) {
             if (!part.inlineData?.data) continue;
+            this.spoke = true;
             this.firstAudio ??= Date.now() - this.startedAt;
             const audio = this.resample(Buffer.from(part.inlineData.data, 'base64'));
             this.output.push(audio);
             this.outputBytes += audio.length;
         }
-        if (content.turnComplete) { this.flush = true; this.turns++; this.context.turn++; }
+        if (content.turnComplete) {
+            this.flush = true;
+            // תור שבו רק הופעל כלי אינו נחשב: אישור של שינוי דורש שהעוזר דיבר והמתקשר ענה
+            if (this.spoke) { this.turns++; this.context.turn++; }
+            this.spoke = false;
+        }
     }
 
     async useTools (requests) {
