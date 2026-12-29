@@ -1,0 +1,528 @@
+// שיחה חיה: מתחבר כשלוחת SIP לימות המשיח ומעביר את הקול בזמן אמת ל-Gemini Live
+import dgram from 'node:dgram';
+import dns from 'node:dns/promises';
+import { createHash, randomBytes } from 'node:crypto';
+
+const env = process.env;
+const num = (name, fallback) => Number(env[name]) || fallback;
+const HOST = env.SIP_HOST || 'sip.yemot.co.il';
+const SIP_PORT = num('SIP_PORT', 5060);
+const USER = (env.SIP_USERNAME || '').trim();
+const PASSWORD = (env.SIP_PASSWORD || '').trim();
+const KEY = (env.GEMINI_API_KEY || '').trim();
+const LIVE_URL = env.GEMINI_LIVE_URL || 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+const MODEL = env.LIVE_MODEL || 'gemini-3.8-live';
+const VOICE = env.GEMINI_VOICE || 'Charon';
+const MAX_CALLS = num('LIVE_MAX_CALLS', 3);
+const MAX_CALL_MS = num('LIVE_CALL_MINUTES', 14) * 60_000;
+const PHONE_DAILY_MS = num('LIVE_PHONE_DAILY_MINUTES', 20) * 60_000;
+const LINE_DAILY_MS = num('LIVE_LINE_DAILY_MINUTES', 180) * 60_000;
+const SILENCE_MS = num('LIVE_SILENCE_MS', 600);
+
+const SYSTEM = `אתה עוזר קולי בשיחת טלפון חיה בעברית. דבר בעברית טבעית וברורה, בקצרה, בדרך כלל משפט עד שלושה.
+המתקשר יכול לקטוע אותך. כשזה קורה, הקשב וענה למה שאמר עכשיו. אל תקריא כתובות, סימנים או רשימות ארוכות.
+המאזינים שומרי תורה ומצוות. דבר בשפה נקייה ומכובדת, אל תפסוק הלכה והפנה לרב מוסמך. בענייני רפואה הפנה לרופא.
+אין לך גישה לאינטרנט. אם אינך יודע או שהמידע עשוי להשתנות, אמור זאת ואל תמציא.`;
+const OPENING = 'פתח את השיחה ואמור בדיוק: שלום, כאן עוזר בינה מלאכותית. השיחה מועברת לגוגל, אז אין למסור פרטים אישיים. במה אפשר לעזור?';
+
+const md5 = (text) => createHash('md5').update(text).digest('hex');
+const rand = (bytes = 8) => randomBytes(bytes).toString('hex');
+const clean = (text) => [KEY, PASSWORD].filter(Boolean).reduce((out, secret) => out.replaceAll(secret, '***'), String(text)).slice(0, 300);
+const log = (...parts) => console.log('[חי]', ...parts.map(clean));
+
+// ---------- G.711 ----------
+function alawToPcm (byte) {
+    byte ^= 0x55;
+    const seg = (byte & 0x70) >> 4;
+    let value = ((byte & 0x0f) << 4) + 8;
+    if (seg) value = (value + 0x100) << (seg - 1);
+    return byte & 0x80 ? value : -value;
+}
+function ulawToPcm (byte) {
+    byte = ~byte & 0xff;
+    const value = (((byte & 0x0f) << 3) + 0x84 << ((byte & 0x70) >> 4)) - 0x84;
+    return byte & 0x80 ? -value : value;
+}
+function pcmToAlaw (pcm) {
+    const mask = pcm >= 0 ? 0xd5 : 0x55;
+    let value = Math.min(pcm >= 0 ? pcm : -pcm - 1, 32635) >> 3;
+    let seg = 0;
+    for (let limit = 0x1f; seg < 8 && value > limit; limit = (limit << 1) | 1) seg++;
+    const low = seg < 2 ? (value >> 1) & 0x0f : (value >> seg) & 0x0f;
+    return ((seg << 4) | low) ^ mask;
+}
+function pcmToUlaw (pcm) {
+    const sign = pcm < 0 ? 0x80 : 0;
+    const value = Math.min(Math.abs(pcm), 32635) + 0x84;
+    let seg = 7;
+    for (let mask = 0x4000; seg > 0 && !(value & mask); mask >>= 1) seg--;
+    return ~(sign | (seg << 4) | ((value >> (seg + 3)) & 0x0f)) & 0xff;
+}
+const decodeTable = { 8: Int16Array.from({ length: 256 }, (_, i) => alawToPcm(i)), 0: Int16Array.from({ length: 256 }, (_, i) => ulawToPcm(i)) };
+const encoder = { 8: pcmToAlaw, 0: pcmToUlaw };
+const SILENCE = { 8: 0xd5, 0: 0xff };
+
+// מסנן ומוריד מ-24000 ל-8000 דגימות, ושומר שארית בין קטעים
+const TAPS = 31;
+const FIR = Array.from({ length: TAPS }, (_, i) => {
+    const x = i - (TAPS - 1) / 2;
+    const cut = 3400 / 24000;
+    return (x === 0 ? 2 * cut : Math.sin(2 * Math.PI * cut * x) / (Math.PI * x)) * (0.54 - 0.46 * Math.cos(2 * Math.PI * i / (TAPS - 1)));
+});
+const GAIN = FIR.reduce((sum, value) => sum + value, 0);
+function makeDownsampler (codec) {
+    let samples = new Array(TAPS - 1).fill(0);
+    return (chunk) => {
+        for (let i = 0; i + 1 < chunk.length; i += 2) samples.push(chunk.readInt16LE(i));
+        const out = [];
+        let pos = 0;
+        for (; pos + TAPS <= samples.length; pos += 3) {
+            let sum = 0;
+            for (let k = 0; k < TAPS; k++) sum += samples[pos + k] * FIR[k];
+            out.push(encoder[codec](Math.max(-32768, Math.min(32767, Math.round(sum / GAIN)))));
+        }
+        samples = samples.slice(pos);
+        return Buffer.from(out);
+    };
+}
+
+// ---------- שימוש יומי ----------
+let usage = { day: '', total: 0, phones: new Map() };
+function today () {
+    const day = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
+    if (usage.day !== day) usage = { day, total: 0, phones: new Map() };
+    return usage;
+}
+
+// ---------- SIP ----------
+function parse (data) {
+    const text = data.toString('utf8');
+    const split = text.indexOf('\r\n\r\n');
+    const [first, ...lines] = (split < 0 ? text : text.slice(0, split)).split('\r\n');
+    const short = { v: 'via', f: 'from', t: 'to', i: 'call-id', m: 'contact', l: 'content-length', c: 'content-type' };
+    const headers = {};
+    for (const line of lines) {
+        const at = line.indexOf(':');
+        if (at < 1) continue;
+        let name = line.slice(0, at).trim().toLowerCase();
+        name = short[name] ?? name;
+        (headers[name] ??= []).push(line.slice(at + 1).trim());
+    }
+    const message = { headers, body: split < 0 ? '' : text.slice(split + 4), get: (name) => headers[name]?.[0] ?? '' };
+    if (first.startsWith('SIP/2.0 ')) message.status = Number(first.split(' ')[1]);
+    else [message.method, message.uri] = first.split(' ');
+    return message;
+}
+
+let phone = null;
+const calls = new Map();
+
+class Phone {
+    async start () {
+        this.addresses = (await dns.lookup(HOST, { all: true, family: 4 })).map((item) => item.address);
+        this.server = this.addresses[0];
+        this.publicIp = '0.0.0.0';
+        this.publicPort = 0;
+        this.callId = rand(12);
+        this.tag = rand(5);
+        this.cseq = 0;
+        this.registered = false;
+        this.waiters = [];
+        this.socket = dgram.createSocket('udp4');
+        this.socket.on('message', (data, from) => {
+            // רק שרתי ימות המשיח מורשים לדבר איתנו
+            if (!this.addresses.includes(from.address)) return;
+            try { this.receive(data, from); } catch (error) { log('שגיאת SIP:', error.message); }
+        });
+        this.socket.on('error', (error) => log('שגיאת רשת SIP:', error.message));
+        await new Promise((resolve) => this.socket.bind(0, resolve));
+        this.publicPort = this.socket.address().port;
+        this.register();
+        setInterval(() => this.socket.send('\r\n\r\n', SIP_PORT, this.server), 20_000).unref();
+    }
+
+    contact () { return `<sip:${USER}@${this.publicIp}:${this.publicPort}>`; }
+    send (text, to) { this.socket.send(Buffer.from(text), to?.port ?? SIP_PORT, to?.address ?? this.server); }
+
+    register (challenge, isProxy) {
+        clearTimeout(this.timer);
+        const uri = `sip:${HOST}`;
+        const lines = [
+            `REGISTER ${uri} SIP/2.0`,
+            `Via: SIP/2.0/UDP ${this.publicIp}:${this.publicPort};branch=z9hG4bK${rand()};rport`,
+            'Max-Forwards: 70',
+            `From: <sip:${USER}@${HOST}>;tag=${this.tag}`,
+            `To: <sip:${USER}@${HOST}>`,
+            `Call-ID: ${this.callId}`,
+            `CSeq: ${++this.cseq} REGISTER`,
+            `Contact: ${this.contact()}`,
+            'Expires: 120',
+            'User-Agent: live-line'
+        ];
+        if (challenge) lines.push(`${isProxy ? 'Proxy-Authorization' : 'Authorization'}: ${this.digest(challenge, 'REGISTER', uri)}`);
+        this.tried = Boolean(challenge);
+        this.send([...lines, 'Content-Length: 0', '', ''].join('\r\n'));
+        // אם אין תשובה, מנסים שוב
+        this.timer = setTimeout(() => { this.setRegistered(false, 'אין תשובה מימות המשיח'); this.register(); }, 6000);
+    }
+
+    digest (challenge, method, uri) {
+        const field = (name) => new RegExp(`${name}="?([^",]+)"?`, 'i').exec(challenge)?.[1];
+        const realm = field('realm');
+        const nonce = field('nonce');
+        const ha1 = md5(`${USER}:${realm}:${PASSWORD}`);
+        const ha2 = md5(`${method}:${uri}`);
+        let out = `Digest username="${USER}", realm="${realm}", nonce="${nonce}", uri="${uri}", algorithm=MD5`;
+        if (/qop=/.test(challenge)) {
+            const cnonce = rand();
+            out += `, response="${md5(`${ha1}:${nonce}:00000001:${cnonce}:auth:${ha2}`)}", qop=auth, nc=00000001, cnonce="${cnonce}"`;
+        } else out += `, response="${md5(`${ha1}:${nonce}:${ha2}`)}"`;
+        const opaque = field('opaque');
+        return opaque ? `${out}, opaque="${opaque}"` : out;
+    }
+
+    setRegistered (value, reason) {
+        if (value !== this.registered || reason !== this.reason) log(value ? 'מחובר לימות המשיח וממתין לשיחות' : `לא מחובר לימות המשיח: ${reason}`);
+        this.registered = value;
+        this.reason = reason;
+        if (value) this.waiters.splice(0).forEach((resolve) => resolve(true));
+    }
+
+    receive (data, from) {
+        const message = parse(data);
+        if (message.status) {
+            if (/REGISTER/.test(message.get('cseq'))) this.registerReply(message);
+            return;
+        }
+        const call = calls.get(message.get('call-id'));
+        if (message.method === 'INVITE') {
+            if (call) return call.invite(message, from);
+            return new Call(this, message, from);
+        }
+        if (message.method === 'ACK') return call?.ack();
+        if (message.method === 'CANCEL') {
+            this.reply(message, 200, 'OK', from);
+            return call?.cancel();
+        }
+        if (message.method === 'BYE') {
+            this.reply(message, 200, 'OK', from);
+            return call?.end('המתקשר ניתק', false);
+        }
+        this.reply(message, 200, 'OK', from);
+    }
+
+    registerReply (message) {
+        if (Number(message.get('cseq').split(' ')[0]) !== this.cseq || message.status < 200) return;
+        const via = message.get('via');
+        const ip = /received=([\d.]+)/.exec(via)?.[1];
+        const port = Number(/rport=(\d+)/.exec(via)?.[1]);
+        const moved = (ip && ip !== this.publicIp) || (port && port !== this.publicPort);
+        if (ip) this.publicIp = ip;
+        if (port) this.publicPort = port;
+        if ((message.status === 401 || message.status === 407) && !this.tried) {
+            const isProxy = message.status === 407;
+            return this.register(message.get(isProxy ? 'proxy-authenticate' : 'www-authenticate'), isProxy);
+        }
+        clearTimeout(this.timer);
+        if (message.status === 200) {
+            if (moved) return this.register();
+            this.setRegistered(true);
+            this.timer = setTimeout(() => this.register(), 50_000);
+        } else {
+            this.setRegistered(false, message.status === 401 || message.status === 403 || message.status === 407 ? `שם המשתמש או הסיסמה נדחו (${message.status})` : `תשובה ${message.status}`);
+            this.timer = setTimeout(() => this.register(), 60_000);
+        }
+    }
+
+    reply (request, code, reason, to, { tag, extra = [], body = '' } = {}) {
+        const h = request.headers;
+        const toHeader = h.to?.[0] ?? '';
+        const vias = (h.via ?? []).map((via, i) => i ? via : `${via.replace(/;rport(?=;|$)/, `;rport=${to.port}`)};received=${to.address}`);
+        const text = [
+            `SIP/2.0 ${code} ${reason}`,
+            ...vias.map((via) => `Via: ${via}`),
+            ...(h['record-route'] ?? []).map((route) => `Record-Route: ${route}`),
+            `From: ${h.from?.[0]}`,
+            `To: ${tag && !/;tag=/.test(toHeader) ? `${toHeader};tag=${tag}` : toHeader}`,
+            `Call-ID: ${h['call-id']?.[0]}`,
+            `CSeq: ${h.cseq?.[0]}`,
+            ...extra,
+            `Content-Length: ${Buffer.byteLength(body)}`, '', body
+        ].join('\r\n');
+        this.send(text, to);
+        return text;
+    }
+}
+
+async function publicPort (socket) {
+    // שואל מאיזה פורט חיצוני יוצא הקול, כדי לכתוב אותו נכון בהצעה
+    if (env.SIP_NO_STUN) return null;
+    try {
+        const { address } = await dns.lookup('stun.l.google.com', 4);
+        return await new Promise((resolve) => {
+            const timer = setTimeout(() => finish(null), 800);
+            const listen = (data) => {
+                if (data.length < 32 || data.readUInt16BE(0) !== 0x0101) return;
+                for (let at = 20; at + 8 <= data.length;) {
+                    const type = data.readUInt16BE(at);
+                    const size = data.readUInt16BE(at + 2);
+                    if (type === 0x0020) return finish(data.readUInt16BE(at + 6) ^ 0x2112);
+                    at += 4 + size + (4 - size % 4) % 4;
+                }
+            };
+            const finish = (value) => { clearTimeout(timer); socket.off('message', listen); resolve(value); };
+            socket.on('message', listen);
+            socket.send(Buffer.concat([Buffer.from([0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42]), randomBytes(12)]), 19302, address);
+        });
+    } catch { return null; }
+}
+
+class Call {
+    constructor (sip, invite, from) {
+        this.sip = sip;
+        this.request = invite;
+        this.from = from;
+        this.id = invite.get('call-id');
+        this.tag = rand(5);
+        this.caller = (/sip:([^@;>]+)/.exec(invite.get('from'))?.[1] ?? '').replace(/\D/g, '') || 'חסוי';
+        this.startedAt = Date.now();
+        this.output = [];
+        this.outputBytes = 0;
+        this.waiting = [];
+        this.received = 0;
+        this.turns = 0;
+        this.interruptions = 0;
+        calls.set(this.id, this);
+        sip.reply(invite, 100, 'Trying', from);
+        this.answer().catch((error) => { log('מענה נכשל:', error.message); this.refuse(500, 'Server Error'); });
+    }
+
+    refuse (code, reason) {
+        this.sip.reply(this.request, code, reason, this.from, { tag: this.tag });
+        calls.delete(this.id);
+        this.ended = true;
+        try { this.rtp?.close(); } catch {}
+    }
+
+    async answer () {
+        const limits = today();
+        const active = [...calls.values()].filter((call) => call.counted).length;
+        if (active >= MAX_CALLS) { log('הקו מלא'); return this.refuse(486, 'Busy Here'); }
+        const left = Math.min(PHONE_DAILY_MS - (limits.phones.get(this.caller) ?? 0), LINE_DAILY_MS - limits.total);
+        if (left <= 0) { log('הגיעו למגבלה היומית'); return this.refuse(486, 'Busy Here'); }
+        if (!this.readOffer(this.request.body)) { log('הצעת הקול לא נתמכת. יש לכבות הצפנה בחשבון ה-SIP'); return this.refuse(488, 'Not Acceptable Here'); }
+        this.counted = true;
+        this.rtp = dgram.createSocket('udp4');
+        this.rtp.on('error', (error) => log('שגיאת קול:', error.message));
+        await new Promise((resolve) => this.rtp.bind(0, resolve));
+        this.mediaPort = await publicPort(this.rtp) ?? this.rtp.address().port;
+        if (this.ended) return;
+        this.rtp.on('message', (data, from) => this.hear(data, from));
+        this.sendAnswer();
+        this.seq = randomBytes(2).readUInt16BE();
+        this.stamp = randomBytes(4).readUInt32BE();
+        this.ssrc = randomBytes(4).readUInt32BE();
+        this.limit = setTimeout(() => this.end('סוף הזמן', true), Math.min(left, MAX_CALL_MS));
+        this.nextFrame = Date.now();
+        this.player = setInterval(() => this.play(), 10);
+        this.watch = setInterval(() => {
+            // בלי קול נכנס 20 שניות, הקו כנראה נותק בלי הודעה
+            if (Date.now() - (this.lastHeard ?? this.startedAt) > 20_000) this.end('לא מתקבל קול מהמתקשר', true);
+        }, 5000);
+        this.connect();
+    }
+
+    readOffer (sdp) {
+        const audio = /^m=audio (\d+) RTP\/AVPF? (.+)$/m.exec(sdp);
+        const ip = /^c=IN IP4 ([\d.]+)/m.exec(sdp)?.[1];
+        if (!audio || !ip) return false;
+        const types = audio[2].trim().split(/\s+/).map(Number);
+        const codec = types.find((type) => type === 8 || type === 0);
+        if (codec === undefined) return false;
+        this.codec ??= codec;
+        this.remote = { address: ip, port: Number(audio[1]) };
+        this.events = Number(/^a=rtpmap:(\d+) telephone-event/m.exec(sdp)?.[1]) || null;
+        this.resample ??= makeDownsampler(this.codec);
+        return true;
+    }
+
+    sendAnswer () {
+        const name = this.codec === 8 ? 'PCMA' : 'PCMU';
+        const body = ['v=0', `o=- ${this.startedAt} ${this.startedAt} IN IP4 ${this.sip.publicIp}`, 's=-', `c=IN IP4 ${this.sip.publicIp}`, 't=0 0',
+            `m=audio ${this.mediaPort} RTP/AVP ${this.codec}${this.events ? ` ${this.events}` : ''}`, `a=rtpmap:${this.codec} ${name}/8000`,
+            ...(this.events ? [`a=rtpmap:${this.events} telephone-event/8000`, `a=fmtp:${this.events} 0-15`] : []), 'a=ptime:20', 'a=sendrecv', ''].join('\r\n');
+        const options = { tag: this.tag, extra: [`Contact: ${this.sip.contact()}`, 'Allow: INVITE, ACK, CANCEL, BYE, OPTIONS', 'Content-Type: application/sdp'], body };
+        this.sip.reply(this.request, 200, 'OK', this.from, options);
+        this.acked = false;
+        clearTimeout(this.resend);
+        let delay = 500;
+        const again = () => {
+            if (this.acked || this.ended) return;
+            if (delay > 8000) return this.end('אין אישור מימות המשיח', true);
+            this.sip.reply(this.request, 200, 'OK', this.from, options);
+            this.resend = setTimeout(again, delay *= 2);
+        };
+        this.resend = setTimeout(again, delay);
+    }
+
+    invite (message, from) {
+        // שידור חוזר של אותה בקשה, או רענון של השיחה באמצע
+        if (message.get('cseq') === this.request.get('cseq')) return;
+        this.request = message;
+        this.from = from;
+        if (message.body) this.readOffer(message.body);
+        if (this.mediaPort) this.sendAnswer();
+    }
+
+    ack () { this.acked = true; clearTimeout(this.resend); }
+
+    cancel () {
+        if (this.acked || this.ended) return;
+        if (this.mediaPort) return this.end('בוטל', false);
+        this.refuse(487, 'Request Terminated');
+    }
+
+    hear (data, from) {
+        if (this.ended || data.length < 13 || data[0] >> 6 !== 2) return;
+        if (from.address !== this.remote.address && !this.sip.addresses.includes(from.address)) return;
+        this.remote = from;
+        const type = data[1] & 0x7f;
+        if (type !== this.codec) return;
+        this.lastHeard = Date.now();
+        this.received++;
+        let start = 12 + (data[0] & 0x0f) * 4;
+        if (data[0] & 0x10) start += 4 + data.readUInt16BE(start + 2) * 4;
+        const payload = data.subarray(start);
+        const pcm = Buffer.alloc(payload.length * 2);
+        const table = decodeTable[this.codec];
+        for (let i = 0; i < payload.length; i++) pcm.writeInt16LE(table[payload[i]], i * 2);
+        if (this.ready) this.sendAudio(pcm);
+        else if (this.waiting.push(pcm) > 100) this.waiting.shift();
+    }
+
+    sendAudio (pcm) {
+        if (this.ws.readyState === 1) this.ws.send(JSON.stringify({ realtimeInput: { audio: { data: pcm.toString('base64'), mimeType: 'audio/pcm;rate=8000' } } }));
+    }
+
+    connect () {
+        this.ws = new WebSocket(`${LIVE_URL}?key=${KEY}`);
+        this.ws.binaryType = 'arraybuffer';
+        this.ws.onopen = () => this.ws.send(JSON.stringify({ setup: {
+            model: `models/${MODEL}`,
+            generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } } } },
+            systemInstruction: { parts: [{ text: SYSTEM }] },
+            realtimeInputConfig: { automaticActivityDetection: { startOfSpeechSensitivity: 'START_SENSITIVITY_LOW', endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH', prefixPaddingMs: 200, silenceDurationMs: SILENCE_MS } }
+        } }));
+        this.ws.onmessage = ({ data }) => {
+            try { this.answerAudio(JSON.parse(typeof data === 'string' ? data : Buffer.from(data).toString())); } catch (error) { log('הודעה לא תקינה:', error.message); }
+        };
+        this.ws.onerror = () => {};
+        this.ws.onclose = (event) => {
+            if (this.ended) return;
+            log('Gemini סגר את החיבור:', event.code, event.reason || '');
+            this.end('Gemini סגר את החיבור', true);
+        };
+    }
+
+    answerAudio (message) {
+        if (this.ended) return;
+        if (message.setupComplete) {
+            this.ready = true;
+            this.ws.send(JSON.stringify({ realtimeInput: { text: OPENING } }));
+            for (const pcm of this.waiting.splice(0)) this.sendAudio(pcm);
+            return;
+        }
+        const content = message.serverContent;
+        if (!content) return;
+        if (content.interrupted) {
+            this.output = [];
+            this.outputBytes = 0;
+            this.resample = makeDownsampler(this.codec);
+            this.interruptions++;
+        }
+        for (const part of content.modelTurn?.parts ?? []) {
+            if (!part.inlineData?.data) continue;
+            this.firstAudio ??= Date.now() - this.startedAt;
+            const audio = this.resample(Buffer.from(part.inlineData.data, 'base64'));
+            this.output.push(audio);
+            this.outputBytes += audio.length;
+        }
+        if (content.turnComplete) { this.flush = true; this.turns++; }
+    }
+
+    // שולח חבילה כל 20 אלפיות שנייה לפי השעון, כדי שקטיעה תעצור את הקול מיד
+    play () {
+        const now = Date.now();
+        if (now - this.nextFrame > 200) this.nextFrame = now;
+        while (this.nextFrame <= now) {
+            this.nextFrame += 20;
+            const packet = Buffer.alloc(172, SILENCE[this.codec]);
+            packet[0] = 0x80;
+            packet[1] = this.codec;
+            packet.writeUInt16BE(this.seq = (this.seq + 1) & 0xffff, 2);
+            packet.writeUInt32BE(this.stamp = (this.stamp + 160) >>> 0, 4);
+            packet.writeUInt32BE(this.ssrc, 8);
+            let room = this.outputBytes >= 160 || this.flush ? 160 : 0;
+            while (room && this.output.length) {
+                const head = this.output[0];
+                const size = Math.min(room, head.length);
+                head.copy(packet, 172 - room, 0, size);
+                room -= size;
+                this.outputBytes -= size;
+                if (size === head.length) this.output.shift();
+                else this.output[0] = head.subarray(size);
+            }
+            if (!this.outputBytes) this.flush = false;
+            this.rtp.send(packet, this.remote.port, this.remote.address);
+        }
+    }
+
+    end (reason, sendBye) {
+        if (this.ended) return;
+        this.ended = true;
+        for (const timer of [this.resend, this.limit]) clearTimeout(timer);
+        for (const timer of [this.player, this.watch]) clearInterval(timer);
+        try { this.ws?.close(); } catch {}
+        try { this.rtp?.close(); } catch {}
+        if (sendBye) this.bye();
+        calls.delete(this.id);
+        const used = Date.now() - this.startedAt;
+        const limits = today();
+        limits.total += used;
+        limits.phones.set(this.caller, (limits.phones.get(this.caller) ?? 0) + used);
+        log(`שיחה הסתיימה: ${reason}, ${Math.round(used / 1000)} שניות, קול ראשון תוך ${this.firstAudio ?? 'לא התקבל'}, תשובות ${this.turns}, קטיעות ${this.interruptions}, חבילות קול שהתקבלו ${this.received}`);
+    }
+
+    bye () {
+        const h = this.request.headers;
+        const target = /<([^>]+)>/.exec(h.contact?.[0] ?? '')?.[1] ?? h.contact?.[0] ?? `sip:${HOST}`;
+        this.sip.send([
+            `BYE ${target} SIP/2.0`,
+            `Via: SIP/2.0/UDP ${this.sip.publicIp}:${this.sip.publicPort};branch=z9hG4bK${rand()};rport`,
+            'Max-Forwards: 70',
+            ...(h['record-route'] ?? []).map((route) => `Route: ${route}`),
+            `From: ${/;tag=/.test(h.to[0]) ? h.to[0] : `${h.to[0]};tag=${this.tag}`}`,
+            `To: ${h.from[0]}`,
+            `Call-ID: ${this.id}`,
+            'CSeq: 1 BYE', 'Content-Length: 0', '', ''
+        ].join('\r\n'), this.from);
+    }
+}
+
+export const liveConfigured = () => Boolean(USER && PASSWORD && KEY);
+
+export async function startLive () {
+    if (!liveConfigured()) return log('השיחה החיה כבויה: חסרים SIP_USERNAME או SIP_PASSWORD');
+    phone = new Phone();
+    try { await phone.start(); } catch (error) { log('הפעלה נכשלה:', error.message); phone = null; }
+}
+
+// ממתין שהחיבור לימות יהיה מוכן, למשל אחרי שהשרת התעורר
+export function liveReady (timeoutMs = 6000) {
+    if (!phone) return Promise.resolve(false);
+    if (phone.registered) return Promise.resolve(true);
+    return new Promise((resolve) => {
+        phone.waiters.push(resolve);
+        setTimeout(() => resolve(phone.registered), timeoutMs);
+    });
+}

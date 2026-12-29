@@ -1,6 +1,5 @@
 import express from 'express';
-import dgram from 'node:dgram';
-import dns from 'node:dns/promises';
+import { liveConfigured, liveReady, startLive } from './live.js';
 import { YemotRouter } from 'yemot-router2';
 
 const { GEMINI_API_KEY, LINE_SECRET, ALLOWED_PHONES = '' } = process.env;
@@ -514,14 +513,64 @@ router.all('/', async (call) => {
     }
 });
 
+// שיחה חיה: השלוחה פונה קודם לכאן כדי להעיר את השרת, ומשם עוברת לחשבון ה-SIP
+const LIVE_EXT = (process.env.LIVE_EXT || '').replace(/^\/+|\/+$/g, '');
+const liveRouter = YemotRouter({
+    timeout: '2m',
+    uncaughtErrorHandler: (error, call) => {
+        console.error('שגיאה בכניסה לשיחה החיה:', error.message);
+        return call.id_list_message(toMessages('אירעה תקלה. נסו שוב מאוחר יותר'));
+    }
+});
+liveRouter.all('/', async (call) => {
+    if (!openToAll && !allowed.has(digits(call.phone))) return call.id_list_message(toMessages('המספר שלך אינו מורשה בקו זה'));
+    if (!await liveReady()) return call.id_list_message(toMessages('השיחה החיה אינה זמינה כרגע. נסו שוב בעוד דקה'));
+    return call.go_to_folder(`/${LIVE_EXT}/1`);
+});
+
+// יוצר את שלוחות השיחה החיה, ולא נוגע בשלוחה שכבר יש בה הגדרות אחרות
+async function setupLiveExtensions () {
+    if (!yemotReady || !/^\d+$/.test(LIVE_EXT)) return;
+    const wanted = {
+        [`/${LIVE_EXT}`]: {
+            type: 'api',
+            title: 'שיחה חיה עם בינה מלאכותית',
+            api_link: `${process.env.RENDER_EXTERNAL_URL}/live/${LINE_SECRET}`,
+            api_url_post: 'yes',
+            api_say_tts: 'no'
+        },
+        [`/${LIVE_EXT}/1`]: { type: 'sip', title: 'חיבור השיחה החיה', account_dial_number: process.env.SIP_ACCOUNT || '2', sip_timeout: '20' }
+    };
+    for (const [folder, settings] of Object.entries(wanted)) {
+        try {
+            const res = await fetch(await yemotUrl('GetTextFile', { what: `ivr2:${folder}/ext.ini` }), { signal: AbortSignal.timeout(8000) });
+            const data = await res.json();
+            const current = String(data.contents ?? '').trim();
+            if (current && !current.includes(settings.title)) {
+                console.log(`בשלוחה ${folder} כבר יש הגדרות אחרות, ולכן לא שיניתי אותה`);
+                continue;
+            }
+            if (!current) console.log(`שלוחה ${folder}: ${data.responseStatus} ${data.message ?? ''} ${Object.keys(data).join(',')}`);
+            if (!liveConfigured()) continue;
+            await yemotCommand('UpdateExtension', { path: `ivr2:${folder}`, ...settings });
+            console.log(`שלוחה ${folder} מוכנה`);
+        } catch (error) {
+            console.error(`הכנת שלוחה ${folder} נכשלה:`, error.message);
+        }
+    }
+}
+
 const app = express();
 app.use(express.urlencoded({ extended: true }));
 app.get('/health', (req, res) => res.send('ok'));
 app.use(`/yemot/${encodeURIComponent(LINE_SECRET)}`, router.asExpressRouter);
+app.use(`/live/${encodeURIComponent(LINE_SECRET)}`, liveRouter.asExpressRouter);
 app.listen(PORT, async () => {
     console.log(`השרת פועל בפורט ${PORT}, מודלים: ${MODELS.join(', ')}`);
     await checkYemot();
     await setupHandsFree();
+    await setupLiveExtensions();
+    await startLive();
     if (!GEMINI_API_KEY) return;
     // בדיקה קצרה בהפעלה, כדי שתקלה במפתח תופיע ביומן עוד לפני השיחה הראשונה
     const start = Date.now();
@@ -532,67 +581,4 @@ app.listen(PORT, async () => {
         const wav = await speak('שלום, זוהי בדיקה של הקול בקו הטלפון.');
         console.log(wav ? `בדיקת הקול הצליחה תוך ${Date.now() - begin} אלפיות שנייה, אורך ${((wav.length - 44) / 16000).toFixed(1)} שניות` : 'בדיקת הקול נכשלה');
     }
-    if (process.env.LIVE_TEST === 'yes') liveTest();
-    if (process.env.UDP_TEST === 'yes') udpTest();
 });
-
-// בדיקה חד פעמית: האם המפתח מקבל שיחה חיה מ-Gemini
-function liveTest () {
-    const begin = Date.now();
-    const ws = new WebSocket(`wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${GEMINI_API_KEY}`);
-    const timer = setTimeout(() => finish('נכשלה: אין תשובה תוך 15 שניות'), 15_000);
-    let first = 0;
-    let bytes = 0;
-    function finish (result) {
-        clearTimeout(timer);
-        console.log(`בדיקת שיחה חיה ${result.replaceAll(GEMINI_API_KEY, '***')}`);
-        finish = () => {};
-        ws.close();
-    }
-    ws.binaryType = 'arraybuffer';
-    ws.onopen = () => ws.send(JSON.stringify({ setup: {
-        model: 'models/gemini-3.8-live',
-        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Charon' } } } },
-        systemInstruction: { parts: [{ text: 'ענה בעברית' }] },
-        realtimeInputConfig: { automaticActivityDetection: { startOfSpeechSensitivity: 'START_SENSITIVITY_LOW', endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH', prefixPaddingMs: 200, silenceDurationMs: 600 } }
-    } }));
-    ws.onmessage = ({ data }) => {
-        const message = JSON.parse(typeof data === 'string' ? data : Buffer.from(data).toString());
-        if (message.setupComplete) ws.send(JSON.stringify({ realtimeInput: { text: 'אמור רק: הקו פועל' } }));
-        for (const part of message.serverContent?.modelTurn?.parts ?? []) {
-            if (!part.inlineData) continue;
-            first ||= Date.now() - begin;
-            bytes += part.inlineData.data.length * 0.75;
-        }
-        if (message.serverContent?.turnComplete) finish(`הצליחה: קול ראשון תוך ${first} אלפיות שנייה, אורך ${(bytes / 48000).toFixed(1)} שניות`);
-    };
-    ws.onclose = (event) => finish(`נכשלה: ${event.code} ${event.reason}`);
-    ws.onerror = () => {};
-}
-
-// בדיקה חד פעמית: האם אפשר להוציא UDP מהשרת, ואם שרת ה-SIP של ימות עונה
-async function udpTest () {
-    const probe = async (name, host, port, packet) => {
-        try {
-            const { address } = await dns.lookup(host, 4);
-            const socket = dgram.createSocket('udp4');
-            const begin = Date.now();
-            const reply = await new Promise((resolve) => {
-                setTimeout(() => resolve(null), 5000);
-                socket.on('message', (data) => resolve(data));
-                socket.on('error', () => resolve(null));
-                socket.bind(0, () => socket.send(packet(socket.address().port), port, address));
-            });
-            socket.close();
-            console.log(`בדיקת UDP ${name}: ${reply ? `התקבלה תשובה תוך ${Date.now() - begin} אלפיות שנייה, ${reply.length} בתים, ${reply.toString('latin1').split('\r\n').filter((l) => /^(SIP|Server|User-Agent|Allow)/.test(l)).join(' | ')}` : 'אין תשובה'}`);
-        } catch (error) {
-            console.log(`בדיקת UDP ${name} נכשלה: ${error.message}`);
-        }
-    };
-    const stun = () => Buffer.concat([Buffer.from([0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42]), Buffer.from('abcdefghijkl')]);
-    await probe('כללית', 'stun.l.google.com', 19302, stun);
-    await probe('ימות המשיח', 'sip.yemot.co.il', 5060, (port) => Buffer.from([
-        'OPTIONS sip:sip.yemot.co.il SIP/2.0', `Via: SIP/2.0/UDP 0.0.0.0:${port};branch=z9hG4bK${Date.now()};rport`,
-        'Max-Forwards: 70', 'From: <sip:check@sip.yemot.co.il>;tag=1', 'To: <sip:sip.yemot.co.il>',
-        `Call-ID: ${Date.now()}@check`, 'CSeq: 1 OPTIONS', 'Content-Length: 0', '', ''].join('\r\n')));
-}
