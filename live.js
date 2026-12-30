@@ -335,7 +335,7 @@ class Call {
         this.id = invite.get('call-id');
         this.tag = rand(5);
         this.caller = (/sip:([^@;>]+)/.exec(invite.get('from'))?.[1] ?? '').replace(/\D/g, '') || 'חסוי';
-        this.context = { ...sip.contextFor(this.caller), caller: this.caller, turn: 0, key: sip.ownKey ? sip.key : '' };
+        this.context = { ...sip.contextFor(this.caller), caller: this.caller, turn: 0 };
         this.tools = [];
         this.startedAt = Date.now();
         this.output = [];

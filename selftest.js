@@ -31,14 +31,10 @@ export function fakeYemot () {
 }
 
 export async function selfTest () {
-    for (const model of ['live']) {
-        const { askLiveTest } = await import('./search.js');
-        console.log(`בדיקת חיפוש ${model}:`, await askLiveTest('מה שער הדולר היציג היום?').then(JSON.stringify, (error) => error.message));
-    }
     const fake = await fakeYemot();
     const context = { caller: 'בדיקה', turn: 0, api: fake.api };
     const lines = [
-        'תחפש באינטרנט מה הטלפון של מוקד מידע תחבורה ציבורית כל קו', 'מה שער הדולר היום?', 'תחפש לי חדשות על מזג האוויר מהיום'
+        'תחפש באינטרנט מה הטלפון של מוקד מידע תחבורה ציבורית כל קו', 'מה שער הדולר היציג של בנק ישראל?', 'תחפש לי חדשות על מזג האוויר בארץ', 'תבדוק מתי הדואר בבני ברק ברחוב רבי עקיבא פתוח'
     ];
     const ws = new WebSocket(liveUrl());
     ws.binaryType = 'arraybuffer';
@@ -64,7 +60,7 @@ export async function selfTest () {
                 const functionResponses = [];
                 for (const { id, name, args } of message.toolCall.functionCalls) {
                     const response = await runTool(name, args, context);
-                    console.log('בדיקה, כלי:', name, JSON.stringify(args).slice(0, 400), '=>', JSON.stringify(response.error ?? (name === 'web_search' ? response.result : 'תקין')));
+                    console.log('בדיקה, כלי:', name, JSON.stringify(args).slice(0, 400), '=>', JSON.stringify(response.error ?? (name === 'web_search' ? response.result.results.map((item) => `${item.site}: ${item.text.slice(0, 120)}`) : 'תקין')));
                     functionResponses.push({ id, name, response });
                 }
                 ws.send(JSON.stringify({ toolResponse: { functionResponses } }));
