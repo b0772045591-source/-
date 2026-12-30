@@ -15,21 +15,21 @@ const STRING = { type: 'STRING' };
 const SCHEMA = { type: 'OBJECT', properties: {
     possible: { type: 'BOOLEAN' }, reason: STRING, title: STRING, summary: STRING,
     steps: { type: 'ARRAY', items: { type: 'OBJECT', properties: {
-        id: STRING, say: STRING,
-        ask: { type: 'OBJECT', properties: { name: STRING, min: { type: 'INTEGER' }, max: { type: 'INTEGER' } }, required: ['name', 'min', 'max'] },
+        id: STRING, say: STRING, key_name: STRING, keys_min: { type: 'INTEGER' }, keys_max: { type: 'INTEGER' },
         options: { type: 'ARRAY', items: { type: 'OBJECT', properties: { value: STRING, next: STRING }, required: ['value', 'next'] } },
         info: STRING, value: STRING, next: STRING
-    }, required: ['id'] } }
+    }, required: ['id', 'say', 'key_name', 'keys_min', 'keys_max', 'options', 'info', 'value', 'next'] } }
 }, required: ['possible', 'title', 'summary', 'steps'] };
 
 const WRITER = `אתה מתכנן שלוחת טלפון אינטראקטיבית. המתקשר שומע טקסט ומקיש ספרות. החזר רשימת שלבים, והשיחה מתחילה בראשון.
-בכל שלב:
-- id: מזהה קצר באנגלית. say: הטקסט שמוקרא, בעברית נקייה וקצרה. אפשר לשלב נתונים שהוקשו כך: {שם}.
-- ask: אם מחכים להקשה. name באנגלית, min ו-max מספר הספרות. options: לאיזה שלב עוברים לפי הערך שהוקש. ערך שאינו ברשימה עובר ל-next.
-- info: מידע חי שיוקרא אחרי say: time (שעה ותאריך), weather (value: שם עיר), zmanim (value: שם עיר), bus (value: מספר תחנה, אפשר {שם}), ai (value: ההוראה המלאה לבינה המלאכותית, אפשר {שם}).
+בכל שלב ממלאים את כל השדות. שדה שאינו בשימוש: מחרוזת ריקה, 0 או רשימה ריקה.
+- id: מזהה קצר באנגלית. say: הטקסט שמוקרא, בעברית נקייה וקצרה. אפשר לשלב מה שהוקש כך: {שם}.
+- key_name, keys_min, keys_max: כשמחכים להקשה, שם באנגלית לערך ומספר הספרות. חובה בכל שלב שבו say מבקש להקיש.
+- options: לאיזה שלב עוברים לפי הערך שהוקש. ערך שאינו ברשימה עובר ל-next.
+- info: מידע חי שיוקרא אחרי say: time (שעה ותאריך), weather (value: שם עיר), zmanim (value: שם עיר), bus (value: מספר תחנה, אפשר {שם}), ai (value: ההוראה המלאה לבינה המלאכותית, אפשר {שם}). לא ממציאים מידע חי בתוך say.
 - next: השלב הבא, או end לסיום וניתוק, או goto:/3 למעבר לשלוחה 3.
-כל next חייב להיות id של שלב קיים, end או goto. שלב עם options חייב גם ask.
-דוגמה: [{"id":"menu","say":"לשעה הקישו 1. לטיפ הקישו 2. לסיום הקישו 3","ask":{"name":"choice","min":1,"max":1},"options":[{"value":"1","next":"clock"},{"value":"2","next":"tip"},{"value":"3","next":"end"}],"next":"menu"},{"id":"clock","say":"הנה השעה","info":"time","next":"menu"},{"id":"tip","say":"הנה טיפ","info":"ai","value":"תן טיפ קצר לסדר בבית","next":"menu"}]
+לכל אפשרות בתפריט יש שלב נפרד משלה, ואחריו בדרך כלל חוזרים לתפריט. כל next הוא id של שלב קיים, end או goto.
+דוגמה: [{"id":"menu","say":"לשעה הקישו 1. לטיפ הקישו 2. לסיום הקישו 3","key_name":"choice","keys_min":1,"keys_max":1,"options":[{"value":"1","next":"clock"},{"value":"2","next":"tip"},{"value":"3","next":"end"}],"info":"","value":"","next":"menu"},{"id":"clock","say":"הנה השעה","key_name":"","keys_min":0,"keys_max":0,"options":[],"info":"time","value":"","next":"menu"},{"id":"tip","say":"הנה טיפ","key_name":"","keys_min":0,"keys_max":0,"options":[],"info":"ai","value":"תן טיפ קצר לסדר בבית","next":"menu"}]
 עד 25 שלבים. הקהל שומר תורה ומצוות: תוכן נקי ומכובד, בלי פסיקת הלכה, ובלי בקשת סיסמאות או פרטי תשלום.
 אם הבקשה דורשת דבר שאין כאן, כמו שמירת נתונים, תשלום, הקלטה או חיבור לאתר אחר, החזר possible=false והסבר ב-reason. summary: תיאור במשפט או שניים של מה שהשלוחה עושה.`;
 
@@ -41,6 +41,13 @@ const target = (value) => {
     if (/^goto:?\s*\/?$/i.test(text)) return 'goto:/';
     return folder && /^(goto|\/)/i.test(text) ? `goto:/${folder[1]}` : text.slice(0, 60);
 };
+
+// מהמבנה המלא שהמודל כותב למבנה הקצר שנשמר
+const compact = (plan) => ({ title: plan.title, steps: (plan.steps ?? []).map((step) => ({
+    id: step.id, say: step.say, next: step.next, info: step.info, value: step.value,
+    ...(step.key_name || step.keys_max > 0 || step.options?.length ? { ask: { name: step.key_name || 'key', min: step.keys_min, max: step.keys_max } } : {}),
+    ...(step.options?.length ? { options: step.options } : {})
+})) });
 
 export function checkFlow (flow) {
     const steps = (flow?.steps ?? []).slice(0, 25).map((step) => ({
@@ -55,6 +62,7 @@ export function checkFlow (flow) {
     for (const step of steps) {
         if (!step.say && !step.info) throw new Error(`לשלב ${step.id} אין say`);
         if (step.options && !step.ask) throw new Error(`לשלב ${step.id} יש options בלי ask`);
+        if (!step.ask && /הקישו|הקש |להקיש|תקישו/.test(step.say)) throw new Error(`בשלב ${step.id} מבקשים הקשה, אבל key_name, keys_max או options חסרים`);
         for (const next of [step.next, ...(step.options ?? []).map((item) => item.next)]) {
             if (next !== 'end' && !ids.has(next) && !/^goto:\/(\d+(\/\d+)*)?$/.test(next)) throw new Error(`בשלב ${step.id} היעד ${next} אינו קיים`);
         }
@@ -90,12 +98,12 @@ export function readFlow (values) {
     return checkFlow(JSON.parse(Buffer.from(text, 'base64url').toString()));
 }
 
-async function design (description) {
+export async function design (description) {
     let request = description;
     for (let attempt = 0; attempt < 3; attempt++) {
         const plan = await writeJson(WRITER, request, SCHEMA, attempt ? 15_000 : 10_000);
         if (!plan.possible) return plan;
-        try { return { ...plan, flow: checkFlow(plan) }; } catch (error) {
+        try { return { ...plan, flow: checkFlow(compact(plan)) }; } catch (error) {
             console.error('[שלוחת API] תכנון לא תקין:', clean(error.message));
             request = `${description}\n\nהניסיון הקודם נפסל: ${error.message}. תקן והחזר את כל השלבים.\n${JSON.stringify(plan.steps).slice(0, 5000)}`;
         }

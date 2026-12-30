@@ -634,7 +634,7 @@ app.listen(PORT, async () => {
     await setupLiveExtensions();
     await startLive(() => setTimeout(() => checkUnits('אחרי שיחה חיה'), 60_000));
     await checkUnits('בהפעלה', process.env.UNITS_DETAILS === 'yes');
-    if (process.env.TOOLS_TEST === 'yes') {
+    if (['yes', 'full'].includes(process.env.TOOLS_TEST)) {
         const { selfTest } = await import('./selftest.js');
         await selfTest();
         const reply = await fetch(`http://127.0.0.1:${PORT}/join/${encodeURIComponent(JOIN_CODE)}`, { method: 'POST', body: new URLSearchParams({ ApiCallId: 'test', ApiPhone: '000', ApiDID: '000', ApiExtension: '1' }) });

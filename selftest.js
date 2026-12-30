@@ -4,6 +4,12 @@ import { NUDGE, NUDGE_MS, liveSetup, liveUrl } from './live.js';
 import { runTool } from './tools.js';
 
 export async function selfTest () {
+    const { design } = await import('./flow.js');
+    for (const text of ['מקישים 1 לשעה, 2 למזג האוויר בירושלים, 3 לטיפ יומי מהבינה המלאכותית לסדר בבית', 'שלוחה שמבקשת להקיש מספר תחנת אוטובוס ואומרת מתי הקווים הקרובים, ואז מאפשרת תחנה נוספת', 'חידון חשבון לילדים: שלוש שאלות, אומר אם צדקו, ובסוף עובר לשלוחה 3', 'שלוחה ששומרת הזמנות ושולחת לי למייל']) {
+        const start = Date.now();
+        await design(text).then((plan) => console.log('בדיקה, תכנון:', Date.now() - start, JSON.stringify(plan.flow ?? plan.reason)), (error) => console.log('בדיקה, תכנון נכשל:', error.message));
+    }
+    if (process.env.TOOLS_TEST !== 'full') return;
     let heard = false;
     const fake = await fakeYemot();
     const context = { caller: process.env.CALL_PHONES?.split(',')[0] ?? 'בדיקה', own: true, turn: 0, api: fake.api, live: { say: (text) => { heard = true; console.log('בדיקה, הודעה לשיחה:', text); return true; } } };
