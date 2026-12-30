@@ -34,12 +34,13 @@ export async function selfTest () {
     const fake = await fakeYemot();
     const context = { caller: 'בדיקה', turn: 0, api: fake.api };
     const lines = [
-        'תחפש באינטרנט מה הטלפון של מוקד מידע תחבורה ציבורית כל קו', 'מה שער הדולר היציג של בנק ישראל?', 'תחפש לי חדשות על מזג האוויר בארץ', 'תבדוק מתי הדואר בבני ברק ברחוב רבי עקיבא פתוח'
+        'תחפש באינטרנט מה הטלפון של מוקד מידע תחבורה ציבורית כל קו', 'מה שער הדולר היציג של בנק ישראל?', 'תחפש לי חדשות על מזג האוויר בארץ', 'תבדוק באינטרנט מתי הדואר בבני ברק ברחוב רבי עקיבא פתוח'
     ];
     const ws = new WebSocket(liveUrl());
     ws.binaryType = 'arraybuffer';
     let said = '';
     let nudge;
+    let waiting;
     await new Promise((resolve) => {
         const timer = setTimeout(() => { console.log('הבדיקה נעצרה: זמן'); resolve(); }, 280_000);
         const next = () => {
@@ -54,7 +55,7 @@ export async function selfTest () {
         ws.onclose = ({ code, reason }) => { console.log('הבדיקה נסגרה', code, String(reason).slice(0, 200)); clearTimeout(timer); resolve(); };
         ws.onmessage = async ({ data }) => {
             const message = JSON.parse(typeof data === 'string' ? data : Buffer.from(data).toString());
-            if (message.toolCall || message.serverContent?.modelTurn) clearTimeout(nudge);
+            if (message.toolCall || message.serverContent?.modelTurn) { clearTimeout(nudge); clearTimeout(waiting); }
             if (message.setupComplete) next();
             if (message.toolCall?.functionCalls) {
                 const functionResponses = [];
@@ -74,7 +75,7 @@ export async function selfTest () {
                 console.log('בדיקה, עוזר:', said);
                 const spoke = said;
                 said = '';
-                if (spoke) setTimeout(next, 500);
+                if (spoke) { clearTimeout(waiting); waiting = setTimeout(next, 4000); }
             }
         };
     });
