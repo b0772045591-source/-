@@ -4,20 +4,13 @@ import { NUDGE, NUDGE_MS, liveSetup, liveUrl } from './live.js';
 import { runTool } from './tools.js';
 
 export async function selfTest () {
-    for (const [name, args] of [['convert_currency', { amount: 100, from: 'USD' }], ['get_shabbat_times', { city: 'ירושלים' }], ['get_jewish_calendar', { days: 5 }], ['convert_date', { date: '2027-01-01' }], ['convert_date', { hebrew_day: 15, hebrew_month: 'Nisan' }],
-        ['read_source', { reference: 'Psalms 20' }], ['read_source', { reference: 'Berakhot 2a' }], ['read_source', { reference: 'Jerusalem Talmud Berakhot 1:1' }], ['read_source', { reference: 'Mishneh Torah, Torah Study 1:1' }], ['read_source', { reference: 'Shulchan Arukh, Orach Chayim 1:1' }], ['read_source', { reference: 'Rashi on Genesis 1:1' }],
-        ['get_route', { from: 'ירושלים', to: 'חיפה' }], ['get_world_time', { city: 'ניו יורק', city_english: 'New York', country: 'US' }], ['get_flight', { number: 'LY1' }], ['get_flight', { number: 'LY315' }]]) {
-        console.log('בדיקה, כלי:', name, JSON.stringify(args), '=>', JSON.stringify(await runTool(name, args, {})).slice(0, 650));
-    }
-    const real = { own: true, caller: '0000000000' };
-    for (const args of [{ action: 'add', list: 'קניות', items: ['חלב', 'לחם'] }, { action: 'read', list: 'קניות' }, { action: 'remove', list: 'קניות', items: ['חלב'] }, { action: 'clear', list: 'קניות' }, { action: 'names' }]) console.log('בדיקה, רשימה:', JSON.stringify(await runTool('my_lists', args, real)));
     if (process.env.TOOLS_TEST !== 'full') return;
     let heard = false;
     const fake = await fakeYemot();
-    const context = { caller: process.env.CALL_PHONES?.split(',')[0] ?? 'בדיקה', own: true, turn: 0, api: fake.api, live: { say: (text) => { heard = true; console.log('בדיקה, הודעה לשיחה:', text); return true; } } };
+    const context = { caller: '0000000000', own: true, yemotCallId: 'selftest', turn: 0, api: fake.api, live: { finish: () => console.log('בדיקה, ניתוק לפני העברה'), say: (text) => { heard = true; console.log('בדיקה, הודעה לשיחה:', text); return true; } } };
     const lines = [
-        'מספר המערכת 0771234567 והסיסמה 482915', 'תיצור בשלוחה 8 שלוחת API שמקישים בה 1 לשעה, 2 למזג האוויר בירושלים, ו-3 לשאול את הבינה המלאכותית טיפ יומי לסדר בבית', 'כן, תשמור',
-        'תכין לי בשלוחה 5 ברכת יום הולדת קצרה לסבא אברהם, קריינות בקול של גבר, חצי דקה', 'כן, תתחיל', 'תודה, אני ממתין', 'מה מזג האוויר בחיפה?', 'תודה'
+        'מה אתה יכול לעשות?', 'תקרא לי תהילים פרק קי״ז', 'כמה זה 17 אחוז מתוך 3480 ועוד 95?', 'מתי נכנסת השבת בבני ברק?', 'יום ההולדת שלי בה׳ באייר, מתי זה השנה?',
+        'תוסיף לרשימת הקניות ביצים וגבינה', 'תמחק את רשימת הקניות', 'כן', 'בוא נשחק חידון, שאלה אחת קלה', 'תדבר בקול של גבר אחר', 'איך אומרים באנגלית איפה תחנת האוטובוס?', 'תעביר אותי לשלוחה 4'
     ];
     const ws = new WebSocket(liveUrl());
     ws.binaryType = 'arraybuffer';
