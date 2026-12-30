@@ -42,8 +42,14 @@ const target = (value) => {
     return folder && /^(goto|\/)/i.test(text) ? `goto:/${folder[1]}` : text.slice(0, 60);
 };
 
+// end היא מילה שמורה. שלב שנקרא כך מקבל שם אחר, כדי שהפרידה שבו תישמע
+const freeEnd = (steps) => !steps.some((step) => step.id === 'end') ? steps : steps.map((step) => {
+    const move = (next) => next === 'end' && step.id !== 'end' ? 'goodbye' : next;
+    return { ...step, id: step.id === 'end' ? 'goodbye' : step.id, next: move(step.next), options: (step.options ?? []).map((item) => ({ ...item, next: move(item.next) })) };
+});
+
 // מהמבנה המלא שהמודל כותב למבנה הקצר שנשמר
-const compact = (plan) => ({ title: plan.title, steps: (plan.steps ?? []).map((step) => ({
+const compact = (plan) => ({ title: plan.title, steps: freeEnd(plan.steps ?? []).map((step) => ({
     id: step.id, say: step.say, next: step.next, info: step.info, value: step.value,
     ...(step.key_name || step.keys_max > 0 || step.options?.length ? { ask: { name: step.key_name || 'key', min: step.keys_min, max: step.keys_max } } : {}),
     ...(step.options?.length ? { options: step.options } : {})

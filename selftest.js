@@ -4,11 +4,13 @@ import { NUDGE, NUDGE_MS, liveSetup, liveUrl } from './live.js';
 import { runTool } from './tools.js';
 
 export async function selfTest () {
-    const { design } = await import('./flow.js');
-    for (const text of ['מקישים 1 לשעה, 2 למזג האוויר בירושלים, 3 לטיפ יומי מהבינה המלאכותית לסדר בבית', 'שלוחה שמבקשת להקיש מספר תחנת אוטובוס ואומרת מתי הקווים הקרובים, ואז מאפשרת תחנה נוספת', 'חידון חשבון לילדים: שלוש שאלות, אומר אם צדקו, ובסוף עובר לשלוחה 3', 'שלוחה ששומרת הזמנות ושולחת לי למייל']) {
-        const start = Date.now();
-        await design(text).then((plan) => console.log('בדיקה, תכנון:', Date.now() - start, JSON.stringify(plan.flow ?? plan.reason)), (error) => console.log('בדיקה, תכנון נכשל:', error.message));
+    for (const [name, args] of [['convert_currency', { amount: 100, from: 'USD' }], ['get_shabbat_times', { city: 'ירושלים' }], ['get_jewish_calendar', { days: 5 }], ['convert_date', { date: '2027-01-01' }], ['convert_date', { hebrew_day: 15, hebrew_month: 'Nisan' }],
+        ['read_source', { reference: 'Psalms 20' }], ['read_source', { reference: 'Berakhot 2a' }], ['read_source', { reference: 'Jerusalem Talmud Berakhot 1:1' }], ['read_source', { reference: 'Mishneh Torah, Torah Study 1:1' }], ['read_source', { reference: 'Shulchan Arukh, Orach Chayim 1:1' }], ['read_source', { reference: 'Rashi on Genesis 1:1' }],
+        ['get_route', { from: 'ירושלים', to: 'חיפה' }], ['get_world_time', { city: 'ניו יורק', city_english: 'New York', country: 'US' }], ['get_flight', { number: 'LY1' }], ['get_flight', { number: 'LY315' }]]) {
+        console.log('בדיקה, כלי:', name, JSON.stringify(args), '=>', JSON.stringify(await runTool(name, args, {})).slice(0, 650));
     }
+    const real = { own: true, caller: '0000000000' };
+    for (const args of [{ action: 'add', list: 'קניות', items: ['חלב', 'לחם'] }, { action: 'read', list: 'קניות' }, { action: 'remove', list: 'קניות', items: ['חלב'] }, { action: 'clear', list: 'קניות' }, { action: 'names' }]) console.log('בדיקה, רשימה:', JSON.stringify(await runTool('my_lists', args, real)));
     if (process.env.TOOLS_TEST !== 'full') return;
     let heard = false;
     const fake = await fakeYemot();
