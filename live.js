@@ -554,7 +554,7 @@ class Call {
         if (this.ended) return;
         if (message.setupComplete) {
             this.ready = true;
-            const results = this.context.outbound || this.switched ? [] : waitingResults(this.caller);
+            const results = this.context.outbound || this.switched ? [] : [...waitingResults(this.caller), ...(this.context.waiting ?? [])];
             const text = this.switched ? '[הודעת מערכת: הקול שלך הוחלף. אמור במשפט קצר שמעכשיו זה הקול, והמשך את השיחה מהמקום שבו עצרתם]'
                 : this.context.outbound ? outboundOpening(this.context.outbound) : [OPENING, ...results].join('\n');
             this.ws.send(JSON.stringify({ realtimeInput: { text } }));

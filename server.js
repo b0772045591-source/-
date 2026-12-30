@@ -1,6 +1,6 @@
 import express from 'express';
 import { liveConfigured, liveExpect, liveReady, startLive } from './live.js';
-import { afterCall, answered } from './calls.js';
+import { afterCall, answered, mailbox } from './calls.js';
 import { flowHandler, flowPath } from './flow.js';
 import { cleanInfo, runTool, validMail } from './tools.js';
 import { toPhoneWav } from './audio.js';
@@ -503,8 +503,9 @@ const liveRouter = YemotRouter({
 liveRouter.all('/', async (call) => {
     if (!openToAll && !allowed.has(digits(call.phone))) return call.id_list_message(toMessages('המספר שלך אינו מורשה בקו זה'));
     const [ready, info] = await Promise.all([liveReady(), readLiveInfo()]);
+    const waiting = ready ? await mailbox(call.phone) : [];
     if (!ready) return call.id_list_message(toMessages('השיחה החיה אינה זמינה כרגע. נסו שוב בעוד דקה'));
-    liveExpect(call.phone, { info, mail: validMail(MAIL_WEBHOOK) ? MAIL_WEBHOOK : '', own: true, yemotCallId: call.callId });
+    liveExpect(call.phone, { info, mail: validMail(MAIL_WEBHOOK) ? MAIL_WEBHOOK : '', own: true, yemotCallId: call.callId, waiting });
     return call.go_to_folder(`/${LIVE_EXT}/1`);
 });
 
