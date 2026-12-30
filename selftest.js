@@ -1,43 +1,27 @@
 // בדיקה חד-פעמית (TOOLS_TEST=yes): מנהל שיחה כתובה עם Gemini האמיתי מול מערכת ימות מדומה
-import http from 'node:http';
+import { fakeYemot } from './fakeyemot.js';
 import { NUDGE, NUDGE_MS, liveSetup, liveUrl } from './live.js';
 import { runTool } from './tools.js';
 
-export function fakeYemot () {
-    const files = { 'ivr2:/ext.ini': 'type=menu\ntitle=ראשי', 'ivr2:/4/ext.ini': 'type=playfile\ntitle=שיעורים\npassword=9999' };
-    const server = http.createServer((req, res) => {
-        let body = '';
-        req.on('data', (part) => { body += part; }).on('end', () => {
-            const command = req.url.split('/').at(-1);
-            const p = new URLSearchParams(body);
-            const send = (data) => res.end(JSON.stringify(data));
-            if (command === 'Login') return send(p.get('password') === '482915' ? { responseStatus: 'OK', token: 'fake-session' } : { responseStatus: 'ERROR', message: 'user name or password do not match' });
-            if (req.headers.authorization !== 'fake-session') return send({ responseStatus: 'FORBIDDEN' });
-            const what = p.get('what');
-            if (command === 'GetTextFile') return send(what in files ? { responseStatus: 'OK', contents: files[what] } : { responseStatus: 'ERROR', message: 'file does not exist' });
-            if (command === 'UploadTextFile') { files[what] = p.get('contents'); return send({ responseStatus: 'OK' }); }
-            if (command === 'GetIVR2Dir') return send({ responseStatus: 'OK', dirs: [], files: Object.keys(files).filter((name) => name.startsWith(`${p.get('path')}/`) && name.endsWith('.tts')).map((name) => ({ name: name.split('/').at(-1) })) });
-            if (command === 'UpdateExtension') {
-                const file = `${p.get('path').replace(/\/$/, '')}/ext.ini`;
-                const merged = Object.fromEntries((files[file] ?? '').split('\n').filter(Boolean).map((line) => line.split(/=(.*)/s).slice(0, 2)));
-                for (const [name, value] of p) if (!['path', 'token'].includes(name)) merged[name] = value;
-                files[file] = Object.entries(merged).map(([name, value]) => `${name}=${value}`).join('\n');
-                return send({ responseStatus: 'OK' });
-            }
-            send({ responseStatus: 'ERROR', message: `unknown ${command}` });
-        });
-    });
-    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ files, api: `http://127.0.0.1:${server.address().port}`, close: () => server.close() })));
-}
-
 export async function selfTest () {
-    const { probe } = await import('./search.js');
-    await probe('שעות פתיחה דואר ישראל רבי עקיבא בני ברק');
-    await probe('שער הדולר היציג היום בנק ישראל');
+    const { compose } = await import('./media.js');
+    const { toWav } = await import('./audio.js');
+    for (const job of [{ kind: 'song', subject: 'יום הולדת שש ליוסי שאוהב לעזור לאמא', style: 'happy', first: 'Puck', length: 1 }, { kind: 'podcast', subject: 'איך דבורים מייצרות דבש', style: 'calm', first: 'Charon', other: 'Achird', length: 1 }]) {
+        const start = Date.now();
+        try {
+            const { title, samples } = await compose(job);
+            console.log(`בדיקה, ${job.kind}: ${title}, ${Math.round(samples.length / 8000)} שניות, הכנה ${Math.round((Date.now() - start) / 1000)}`);
+            const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent', { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
+                body: JSON.stringify({ contents: [{ parts: [{ inlineData: { mimeType: 'audio/wav', data: toWav(samples).toString('base64') } }, { text: 'תמלל במדויק. אחר כך תאר במשפט את המוזיקה ואת איכות הקול, ואם הדיבור מובן וקצבי' }] }] }) });
+            console.log('בדיקה, תמלול:', ((await res.json()).candidates?.[0]?.content?.parts ?? []).map((part) => part.text ?? '').join('').slice(0, 1800));
+        } catch (error) { console.log(`בדיקה, ${job.kind} נכשל:`, error.message); }
+    }
     const fake = await fakeYemot();
-    const context = { caller: 'בדיקה', turn: 0, api: fake.api };
+    const context = { caller: process.env.CALL_PHONES?.split(',')[0] ?? 'בדיקה', own: true, turn: 0, api: fake.api };
     const lines = [
-        'תחפש באינטרנט מה הטלפון של מוקד מידע תחבורה ציבורית כל קו', 'מה שער הדולר היציג של בנק ישראל?', 'תחפש לי חדשות על מזג האוויר בארץ', 'תבדוק באינטרנט מתי הדואר בבני ברק ברחוב רבי עקיבא פתוח'
+        'אילו קולות יש לך?', 'אני רוצה להכין משהו לקו שלי, מה אתה יכול להכין?',
+        'מספר המערכת 0771234567 והסיסמה 482915', 'תיצור בשלוחה 8 שלוחת API שמקישים בה 1 לשעה, 2 למזג האוויר בירושלים, ו-3 לשאול את הבינה המלאכותית טיפ יומי לסדר בבית', 'כן, תשמור',
+        'תתקשר בשמי, אני משה, למספר 0501234567 ותשאל אם השיעור הערב מתקיים', 'לא, עזוב, תבטל'
     ];
     const ws = new WebSocket(liveUrl());
     ws.binaryType = 'arraybuffer';

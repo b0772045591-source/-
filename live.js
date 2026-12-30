@@ -3,6 +3,8 @@ import dgram from 'node:dgram';
 import dns from 'node:dns/promises';
 import { createHash, randomBytes } from 'node:crypto';
 import { declarations, runTool, toolGuide } from './tools.js';
+import { complete, outboundOpening, waitingResults } from './calls.js';
+import { VOICES } from './voices.js';
 import { addSecret, clean } from './yemot.js';
 
 const env = process.env;
@@ -124,6 +126,8 @@ function parse (data) {
 
 let phone = null;
 const calls = new Map();
+// הקול שכל מתקשר בחר, עד שהשרת מופעל מחדש
+const voices = new Map();
 
 export class Phone {
     // key הוא מפתח Gemini של המערכת. בלעדיו משתמשים במפתח של בעל השרת, עם מגבלה
@@ -335,7 +339,9 @@ class Call {
         this.id = invite.get('call-id');
         this.tag = rand(5);
         this.caller = (/sip:([^@;>]+)/.exec(invite.get('from'))?.[1] ?? '').replace(/\D/g, '') || 'חסוי';
-        this.context = { ...sip.contextFor(this.caller), caller: this.caller, turn: 0 };
+        this.context = { ...sip.contextFor(this.caller), caller: this.caller, turn: 0, live: this };
+        this.context.voice = voices.get(this.caller);
+        this.history = [];
         this.tools = [];
         this.startedAt = Date.now();
         this.output = [];
@@ -381,7 +387,7 @@ class Call {
         this.seq = randomBytes(2).readUInt16BE();
         this.stamp = randomBytes(4).readUInt32BE();
         this.ssrc = randomBytes(4).readUInt32BE();
-        this.limit = setTimeout(() => this.end('סוף הזמן', true), Math.min(left, MAX_CALL_MS));
+        this.limit = setTimeout(() => this.end('סוף הזמן', true), Math.min(left, this.context.outbound ? 5 * 60_000 : MAX_CALL_MS));
         this.nextFrame = Date.now();
         this.player = setInterval(() => this.play(), 10);
         this.watch = setInterval(() => {
@@ -492,25 +498,67 @@ class Call {
     }
 
     connect () {
-        this.ws = new WebSocket(`${LIVE_URL}?key=${this.sip.key}`);
-        this.ws.binaryType = 'arraybuffer';
-        this.ws.onopen = () => this.ws.send(JSON.stringify(liveSetup(this.context)));
-        this.ws.onmessage = ({ data }) => {
+        const ws = new WebSocket(`${LIVE_URL}?key=${this.sip.key}`);
+        this.ws = ws;
+        ws.binaryType = 'arraybuffer';
+        ws.onopen = () => ws.send(JSON.stringify(liveSetup(this.context, this.history)));
+        ws.onmessage = ({ data }) => {
+            if (this.ws !== ws) return;
             try { this.answerAudio(JSON.parse(typeof data === 'string' ? data : Buffer.from(data).toString())); } catch (error) { log('הודעה לא תקינה:', error.message); }
         };
-        this.ws.onerror = () => {};
-        this.ws.onclose = (event) => {
-            if (this.ended) return;
+        ws.onerror = () => {};
+        ws.onclose = (event) => {
+            if (this.ended || this.ws !== ws) return;
             log('Gemini סגר את החיבור:', event.code, event.reason || '');
             this.end('Gemini סגר את החיבור', true);
         };
+    }
+
+    // הקול נקבע בפתיחת החיבור, ולכן פותחים חיבור חדש עם מה שנאמר עד עכשיו
+    switchVoice () {
+        const old = this.ws;
+        this.context.voice = this.context.newVoice;
+        this.context.newVoice = null;
+        if (voices.size > 500) voices.clear();
+        voices.set(this.caller, this.context.voice);
+        this.ready = false;
+        this.switched = true;
+        clearTimeout(this.nudge);
+        this.connect();
+        try { old.close(); } catch {}
+    }
+
+    // מוסר לעוזר הודעה באמצע השיחה. מחזיר false אם השיחה כבר הסתיימה
+    say (text) {
+        if (this.ended || this.finishing) return false;
+        if (!this.ready || this.ws.readyState !== 1) { (this.later ??= []).push(text); return true; }
+        this.ws.send(JSON.stringify({ realtimeInput: { text } }));
+        return true;
+    }
+
+    // מנתק אחרי שהמשפט האחרון נאמר
+    finish () {
+        if (this.finishing) return;
+        this.finishing = true;
+        this.finishBy = setTimeout(() => this.end('העוזר סיים', true), 12_000);
+    }
+
+    remember (who, text) {
+        if (!text) return;
+        const last = this.history.at(-1);
+        if (last?.who === who) last.text += text; else this.history.push({ who, text });
+        while (this.history.length > 60) this.history.shift();
     }
 
     answerAudio (message) {
         if (this.ended) return;
         if (message.setupComplete) {
             this.ready = true;
-            this.ws.send(JSON.stringify({ realtimeInput: { text: OPENING } }));
+            const results = this.context.outbound || this.switched ? [] : waitingResults(this.caller);
+            const text = this.switched ? '[הודעת מערכת: הקול שלך הוחלף. אמור במשפט קצר שמעכשיו זה הקול, והמשך את השיחה מהמקום שבו עצרתם]'
+                : this.context.outbound ? outboundOpening(this.context.outbound) : [OPENING, ...results].join('\n');
+            this.ws.send(JSON.stringify({ realtimeInput: { text } }));
+            for (const item of this.later?.splice(0) ?? []) this.say(item);
             for (const pcm of this.waiting.splice(0)) this.sendAudio(pcm);
             return;
         }
@@ -518,6 +566,8 @@ class Call {
         if (message.toolCall?.functionCalls) return this.useTools(message.toolCall.functionCalls);
         const content = message.serverContent;
         if (!content) return;
+        this.remember('המתקשר', content.inputTranscription?.text);
+        this.remember('העוזר', content.outputTranscription?.text);
         if (content.interrupted) {
             this.output = [];
             this.outputBytes = 0;
@@ -536,6 +586,7 @@ class Call {
             this.flush = true;
             // תור שבו רק הופעל כלי אינו נחשב: אישור של שינוי דורש שהעוזר דיבר והמתקשר ענה
             if (this.spoke) { this.turns++; this.context.turn++; }
+            if (this.finishing && this.spoke) this.lastWords = true;
             this.spoke = false;
         }
     }
@@ -544,8 +595,11 @@ class Call {
         const functionResponses = await Promise.all(requests.map(async ({ id, name, args }) => {
             const response = await runTool(name, args, this.context);
             this.tools.push(`${name}${response.error ? ' נכשל' : ''}`);
+            // סיסמה שנאמרה בקול לא נשמרת בזיכרון השיחה
+            if (name === 'yemot_login' && args?.password) this.history = this.history.filter((item) => item.who !== 'המתקשר');
             return { id, name, response };
         }));
+        if (this.context.newVoice && !this.ended) return this.switchVoice();
         if (this.ended || this.ws.readyState !== 1) return;
         this.ws.send(JSON.stringify({ toolResponse: { functionResponses } }));
         // לפעמים Gemini שותק אחרי כלי. מזכירים לו לענות, כדי שהמתקשר לא יישאר בשקט
@@ -579,7 +633,10 @@ class Call {
                 if (size === head.length) this.output.shift();
                 else this.output[0] = head.subarray(size);
             }
-            if (!this.outputBytes) this.flush = false;
+            if (!this.outputBytes) {
+                this.flush = false;
+                if (this.lastWords && !this.lastPause) this.lastPause = setTimeout(() => this.end('העוזר סיים', true), 400);
+            }
             this.rtp.send(packet, this.remote.port, this.remote.address);
         }
     }
@@ -587,8 +644,10 @@ class Call {
     end (reason, sendBye) {
         if (this.ended) return;
         this.ended = true;
-        for (const timer of [this.resend, this.limit, this.keysDone, this.nudge]) clearTimeout(timer);
+        for (const timer of [this.resend, this.limit, this.keysDone, this.nudge, this.finishBy, this.lastPause]) clearTimeout(timer);
         this.context.admin = this.context.typedPassword = null;
+        if (this.context.outbound) complete(this.context.outbound, this.turns ? 'האדם ענה' : 'האדם ענה וניתק', this.history.map((item) => `${item.who === 'העוזר' ? 'העוזר' : 'האדם'}: ${item.text}`).join('\n'));
+        this.history = [];
         for (const timer of [this.player, this.watch]) clearInterval(timer);
         try { this.ws?.close(); } catch {}
         try { this.rtp?.close(); } catch {}
@@ -637,12 +696,15 @@ export const liveExpect = (caller, context) => phone?.expect(caller, context);
 export const phoneBusy = (item) => [...calls.values()].some((call) => call.sip === item);
 
 export const liveUrl = () => `${LIVE_URL}?key=${KEY}`;
-export function liveSetup (context) {
+export function liveSetup (context, history = []) {
+    const past = history.length ? `\n\nהשיחה עד עכשיו, לצורך המשך בלבד:\n${history.map((item) => `${item.who}: ${item.text}`).join('\n').slice(-5000)}` : '';
     return { setup: {
         model: `models/${MODEL}`,
-        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } } } },
-        systemInstruction: { parts: [{ text: `${SYSTEM}\n${toolGuide(context)}` }] },
+        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: context.voice && VOICES[context.voice] ? context.voice : VOICE } } } },
+        systemInstruction: { parts: [{ text: `${SYSTEM}\n${toolGuide(context)}${past}` }] },
         tools: [{ functionDeclarations: declarations(context) }],
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
         realtimeInputConfig: { automaticActivityDetection: { startOfSpeechSensitivity: 'START_SENSITIVITY_LOW', endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH', prefixPaddingMs: 200, silenceDurationMs: SILENCE_MS } }
     } };
 }

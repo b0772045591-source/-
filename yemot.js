@@ -55,6 +55,18 @@ export class YemotClient {
         throw error;
     }
 
+    async upload (path, wav) {
+        const form = new FormData();
+        form.append('file', new Blob([wav], { type: 'audio/wav' }), path.split('/').at(-1));
+        form.append('path', `ivr2:${path}`);
+        form.append('convertAudio', '0');
+        const token = await this.token();
+        form.append('token', token);
+        const res = await fetch(`${this.api}/UploadFile`, { method: 'POST', headers: { authorization: token }, body: form, signal: AbortSignal.timeout(60_000) });
+        const data = await res.json().catch(() => ({}));
+        if (data.responseStatus !== 'OK') throw new Error(`UploadFile: ${data.message ?? res.status}`);
+    }
+
     // תוכן קובץ טקסט, או null אם אינו קיים
     async read (what) {
         try {

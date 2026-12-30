@@ -46,16 +46,16 @@ async function login ({ system_number: number, password }, context) {
 }
 
 // "3", "3/2", "/3/2", "ראשית" -> "/3/2" או "" לשלוחה הראשית
-function folderOf (value) {
+export function folderOf (value) {
     const raw = String(value ?? '').trim();
     if (/^(\/|0?ראשית|שלוחה ראשית|main|root)$/i.test(raw)) return '';
     const parts = raw.replace(/^\/+|\/+$/g, '').split(/[/\\,\s-]+/);
     if (!parts.length || parts.length > 12 || !parts.every((part) => /^(\d{1,10}|Hash|Star\d{0,3})$/.test(part))) throw new Error('מספר השלוחה אינו תקין. לדוגמה: 3, או 3/2 לשלוחה 2 בתוך שלוחה 3');
     return `/${parts.join('/')}`;
 }
-const label = (folder) => folder ? `שלוחה ${folder.slice(1)}` : 'השלוחה הראשית';
+export const label = (folder) => folder ? `שלוחה ${folder.slice(1)}` : 'השלוחה הראשית';
 
-function parse (text) {
+export function parse (text) {
     const out = {};
     for (const line of String(text ?? '').split(/\r?\n/)) {
         const at = line.indexOf('=');
@@ -67,12 +67,12 @@ const HIDDEN = /password|token|key$|secret/i;
 const HIDDEN_VALUE = /token=|password=|gemini=|key=|secret=/i;
 const show = (settings) => Object.fromEntries(Object.entries(settings).map(([name, value]) => [name, HIDDEN.test(name) || HIDDEN_VALUE.test(value) ? 'מוסתר' : value]));
 
-function connected (context) {
+export function connected (context) {
     if (!context.admin) throw new Error('עוד לא נכנסת למערכת. צריך קודם מספר מערכת וסיסמה');
     return context.admin;
 }
 
-async function list (client, folder) {
+export async function list (client, folder) {
     try {
         const data = await client.command('GetIVR2Dir', { path: `ivr2:${folder || '/'}` });
         return { dirs: data.dirs ?? [], files: data.files ?? [], ini: data.ini ?? [] };

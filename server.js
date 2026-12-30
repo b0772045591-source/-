@@ -1,6 +1,9 @@
 import express from 'express';
 import { liveConfigured, liveExpect, liveReady, startLive } from './live.js';
-import { cleanInfo, validMail } from './tools.js';
+import { afterCall, answered } from './calls.js';
+import { flowHandler, flowPath } from './flow.js';
+import { cleanInfo, runTool, validMail } from './tools.js';
+import { toPhoneWav } from './audio.js';
 import { joinSystem } from './systems.js';
 import { YemotRouter } from 'yemot-router2';
 
@@ -149,33 +152,6 @@ const TTS_MODELS = (process.env.GEMINI_TTS_MODELS ?? 'gemini-3.8-flash-lite-tts,
     .split(',').map((m) => m.trim()).filter(Boolean);
 const VOICE = process.env.GEMINI_VOICE || 'Charon';
 const TTS_TIMEOUT_MS = Number(process.env.TTS_TIMEOUT_MS) || 12_000;
-
-// ממיר PCM של 16 ביט לקובץ wav בקצב 8000, הקצב של קו טלפון
-export function toPhoneWav (pcm, rate) {
-    const input = new Int16Array(Math.floor(pcm.length / 2));
-    for (let i = 0; i < input.length; i++) input[i] = pcm.readInt16LE(i * 2);
-    const step = rate / 8000;
-    const half = Math.ceil(step * 8);
-    const length = Math.floor(input.length / step);
-    const out = Buffer.alloc(44 + length * 2);
-    for (let i = 0; i < length; i++) {
-        const center = i * step;
-        let sum = 0;
-        let weight = 0;
-        for (let j = Math.max(0, Math.ceil(center - half)); j <= Math.min(input.length - 1, center + half); j++) {
-            const x = (j - center) / step * 0.9;
-            const w = (x === 0 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x)) * (0.5 + 0.5 * Math.cos(Math.PI * (j - center) / half));
-            sum += input[j] * w;
-            weight += w;
-        }
-        out.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(sum / weight))), 44 + i * 2);
-    }
-    out.write('RIFF', 0); out.writeUInt32LE(36 + length * 2, 4); out.write('WAVEfmt ', 8);
-    out.writeUInt32LE(16, 16); out.writeUInt16LE(1, 20); out.writeUInt16LE(1, 22);
-    out.writeUInt32LE(8000, 24); out.writeUInt32LE(16000, 28); out.writeUInt16LE(2, 32); out.writeUInt16LE(16, 34);
-    out.write('data', 36); out.writeUInt32LE(length * 2, 40);
-    return out;
-}
 
 async function speakWith (model, text) {
     const res = await fetch(`${API}/models/${model}:generateContent`, {
@@ -528,7 +504,15 @@ liveRouter.all('/', async (call) => {
     if (!openToAll && !allowed.has(digits(call.phone))) return call.id_list_message(toMessages('המספר שלך אינו מורשה בקו זה'));
     const [ready, info] = await Promise.all([liveReady(), readLiveInfo()]);
     if (!ready) return call.id_list_message(toMessages('השיחה החיה אינה זמינה כרגע. נסו שוב בעוד דקה'));
-    liveExpect(call.phone, { info, mail: validMail(MAIL_WEBHOOK) ? MAIL_WEBHOOK : '' });
+    liveExpect(call.phone, { info, mail: validMail(MAIL_WEBHOOK) ? MAIL_WEBHOOK : '', own: true, yemotCallId: call.callId });
+    return call.go_to_folder(`/${LIVE_EXT}/1`);
+});
+
+// אדם שאליו התקשר העוזר ענה לטלפון
+liveRouter.all('/out', async (call) => {
+    const job = answered(call.phone);
+    if (!job || !await liveReady()) return call.hangup();
+    liveExpect(call.phone, { outbound: job });
     return call.go_to_folder(`/${LIVE_EXT}/1`);
 });
 
@@ -591,7 +575,9 @@ async function setupLiveExtensions () {
             api_url_post: 'yes',
             api_say_tts: 'no'
         },
-        [`/${LIVE_EXT}/1`]: { type: 'sip', title: 'חיבור השיחה החיה', account_dial_number: process.env.SIP_ACCOUNT || '2', sip_timeout: '20' }
+        [`/${LIVE_EXT}/1`]: { type: 'sip', title: 'חיבור השיחה החיה', account_dial_number: process.env.SIP_ACCOUNT || '2', sip_timeout: '20', sip_dial_end_go_to: `/${LIVE_EXT}/2` },
+        [`/${LIVE_EXT}/2`]: { type: 'api', title: 'המשך אחרי השיחה החיה', api_link: `${process.env.RENDER_EXTERNAL_URL}/after/${LINE_SECRET}`, api_url_post: 'yes', api_say_tts: 'no' },
+        [`/${LIVE_EXT}/3`]: { type: 'api', title: 'שיחה יוצאת של העוזר', api_link: `${process.env.RENDER_EXTERNAL_URL}/live/${LINE_SECRET}/out`, api_url_post: 'yes', api_say_tts: 'no' }
     };
     for (const [folder, settings] of Object.entries(wanted)) {
         try {
@@ -630,6 +616,16 @@ app.use(express.urlencoded({ extended: true }));
 app.get('/health', (req, res) => res.send('ok'));
 app.use(`/yemot/${encodeURIComponent(LINE_SECRET)}`, router.asExpressRouter);
 app.use(`/live/${encodeURIComponent(LINE_SECRET)}`, liveRouter.asExpressRouter);
+// סוף השיחה החיה: העברה למספר או לשלוחה, או חזרה לתפריט הראשי
+app.all(`/after/${encodeURIComponent(LINE_SECRET)}`, (req, res) => {
+    const values = { ...req.query, ...req.body };
+    res.type('text/plain').send(values.hangup === 'yes' ? 'ok' : afterCall(String(values.ApiCallId ?? '')));
+});
+if (flowPath) {
+    const flowRouter = YemotRouter({ timeout: '2m', uncaughtErrorHandler: (error, call) => { console.error('שגיאה בשלוחת API:', error.message); return call.id_list_message(toMessages('אירעה תקלה. נסו שוב מאוחר יותר')); } });
+    flowRouter.all('/', flowHandler({ toMessages, runTool, answer: async (text) => (await ask([{ role: 'user', text }]))?.answer ?? 'התשובה אינה זמינה כרגע' }));
+    app.use(flowPath, flowRouter.asExpressRouter);
+}
 if (JOIN_CODE) app.use(`/join/${encodeURIComponent(JOIN_CODE)}`, joinRouter.asExpressRouter);
 app.listen(PORT, async () => {
     console.log(`השרת פועל בפורט ${PORT}, מודלים: ${MODELS.join(', ')}`);
