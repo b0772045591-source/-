@@ -28,23 +28,35 @@ const WRITER = `אתה מתכנן שלוחת טלפון אינטראקטיבית
 - ask: אם מחכים להקשה. name באנגלית, min ו-max מספר הספרות. options: לאיזה שלב עוברים לפי הערך שהוקש. ערך שאינו ברשימה עובר ל-next.
 - info: מידע חי שיוקרא אחרי say: time (שעה ותאריך), weather (value: שם עיר), zmanim (value: שם עיר), bus (value: מספר תחנה, אפשר {שם}), ai (value: ההוראה המלאה לבינה המלאכותית, אפשר {שם}).
 - next: השלב הבא, או end לסיום וניתוק, או goto:/3 למעבר לשלוחה 3.
+כל next חייב להיות id של שלב קיים, end או goto. שלב עם options חייב גם ask.
+דוגמה: [{"id":"menu","say":"לשעה הקישו 1. לסיום הקישו 2","ask":{"name":"choice","min":1,"max":1},"options":[{"value":"1","next":"clock"},{"value":"2","next":"end"}],"next":"menu"},{"id":"clock","say":"הנה השעה","info":"time","next":"menu"}]
 עד 25 שלבים. הקהל שומר תורה ומצוות: תוכן נקי ומכובד, בלי פסיקת הלכה, ובלי בקשת סיסמאות או פרטי תשלום.
 אם הבקשה דורשת דבר שאין כאן, כמו שמירת נתונים, תשלום, הקלטה או חיבור לאתר אחר, החזר possible=false והסבר ב-reason. summary: תיאור במשפט או שניים של מה שהשלוחה עושה.`;
+
+// מיישר צורות כתיבה שונות של אותו יעד
+const target = (value) => {
+    const text = String(value ?? '').trim();
+    if (!text || /^(end|hangup|סיום)$/i.test(text)) return 'end';
+    const folder = /^(?:goto:?\s*)?\/?(\d+(?:\/\d+)*)$/i.exec(text);
+    if (/^goto:?\s*\/?$/i.test(text)) return 'goto:/';
+    return folder && /^(goto|\/)/i.test(text) ? `goto:/${folder[1]}` : text.slice(0, 60);
+};
 
 export function checkFlow (flow) {
     const steps = (flow?.steps ?? []).slice(0, 25).map((step) => ({
         id: String(step.id ?? '').slice(0, 30), say: String(step.say ?? '').slice(0, 700),
         ...(step.ask?.name ? { ask: { name: String(step.ask.name).slice(0, 30), min: Math.min(20, Math.max(1, step.ask.min || 1)), max: Math.min(20, Math.max(step.ask.min || 1, step.ask.max || 1)) } } : {}),
-        ...(step.options?.length ? { options: step.options.slice(0, 12).map((item) => ({ value: String(item.value).slice(0, 20), next: String(item.next).slice(0, 60) })) } : {}),
+        ...(step.options?.length ? { options: step.options.slice(0, 12).map((item) => ({ value: String(item.value).slice(0, 20), next: target(item.next) })) } : {}),
         ...(step.info && (INFO[step.info] || step.info === 'ai') ? { info: step.info, value: String(step.value ?? '').slice(0, 600) } : {}),
-        next: String(step.next || 'end').slice(0, 60)
+        next: target(step.next)
     }));
     const ids = new Set(steps.map((step) => step.id));
-    if (!steps.length || ids.size !== steps.length || ids.has('')) throw new Error('השלוחה שתוכננה אינה תקינה');
+    if (!steps.length || ids.size !== steps.length || ids.has('')) throw new Error('מזהי השלבים חסרים או כפולים');
     for (const step of steps) {
-        if (!step.say && !step.info) throw new Error('השלוחה שתוכננה אינה תקינה');
+        if (!step.say && !step.info) throw new Error(`לשלב ${step.id} אין say`);
+        if (step.options && !step.ask) throw new Error(`לשלב ${step.id} יש options בלי ask`);
         for (const next of [step.next, ...(step.options ?? []).map((item) => item.next)]) {
-            if (next !== 'end' && !ids.has(next) && !/^goto:\/(\d+(\/\d+)*)?$/.test(next)) throw new Error('השלוחה שתוכננה אינה תקינה');
+            if (next !== 'end' && !ids.has(next) && !/^goto:\/(\d+(\/\d+)*)?$/.test(next)) throw new Error(`בשלב ${step.id} היעד ${next} אינו קיים`);
         }
     }
     return { title: String(flow.title ?? '').slice(0, 60), steps };
@@ -66,6 +78,19 @@ export function readFlow (values) {
     return checkFlow(JSON.parse(Buffer.from(text, 'base64url').toString()));
 }
 
+async function design (description) {
+    let request = description;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const plan = await writeJson(WRITER, request, SCHEMA, 12_000);
+        if (!plan.possible) return plan;
+        try { return { ...plan, flow: checkFlow(plan) }; } catch (error) {
+            console.error('[שלוחת API] תכנון לא תקין:', clean(error.message));
+            request = `${description}\n\nהניסיון הקודם נפסל: ${error.message}. תקן והחזר את כל השלבים.\n${JSON.stringify(plan.steps).slice(0, 5000)}`;
+        }
+    }
+    throw new Error('תכנון השלוחה לא הצליח. אפשר לנסות שוב בתיאור פשוט יותר');
+}
+
 async function prepare ({ extension, description }, context) {
     const client = connected(context);
     if (!flowPath || !env.RENDER_EXTERNAL_URL) throw new Error('שלוחות API אינן מופעלות בשרת');
@@ -73,9 +98,9 @@ async function prepare ({ extension, description }, context) {
     if (!folder) throw new Error('צריך לבחור שלוחה פנימית, ולא את השלוחה הראשית');
     const wish = clean(String(description ?? '').trim());
     if (!wish) throw new Error('חסר תיאור של מה שהשלוחה צריכה לעשות');
-    const [current, plan] = await Promise.all([client.read(`ivr2:${folder}/ext.ini`), writeJson(WRITER, String(description).slice(0, 2500), SCHEMA)]);
+    const [current, plan] = await Promise.all([client.read(`ivr2:${folder}/ext.ini`), design(String(description).slice(0, 2500))]);
     if (!plan.possible) return { possible: false, reason: String(plan.reason ?? '').slice(0, 300), next: 'הסבר למתקשר בקצרה והצע חלופה' };
-    const settings = flowSettings(checkFlow(plan), env.RENDER_EXTERNAL_URL);
+    const settings = flowSettings(plan.flow, env.RENDER_EXTERNAL_URL);
     const before = parse(current);
     context.pending = { folder, wanted: settings, current, replace: Boolean(current?.trim()), body: '', turn: context.turn };
     return {
