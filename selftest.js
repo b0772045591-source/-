@@ -4,8 +4,9 @@ import { NUDGE, NUDGE_MS, liveSetup, liveUrl } from './live.js';
 import { runTool } from './tools.js';
 
 export async function selfTest () {
+    let heard = false;
     const fake = await fakeYemot();
-    const context = { caller: process.env.CALL_PHONES?.split(',')[0] ?? 'בדיקה', own: true, turn: 0, api: fake.api, live: { say: (text) => { console.log('בדיקה, הודעה לשיחה:', text); return true; } } };
+    const context = { caller: process.env.CALL_PHONES?.split(',')[0] ?? 'בדיקה', own: true, turn: 0, api: fake.api, live: { say: (text) => { heard = true; console.log('בדיקה, הודעה לשיחה:', text); return true; } } };
     const lines = [
         'מספר המערכת 0771234567 והסיסמה 482915', 'תיצור בשלוחה 8 שלוחת API שמקישים בה 1 לשעה, 2 למזג האוויר בירושלים, ו-3 לשאול את הבינה המלאכותית טיפ יומי לסדר בבית', 'כן, תשמור',
         'תכין לי בשלוחה 5 ברכת יום הולדת קצרה לסבא אברהם, קריינות בקול של גבר, חצי דקה', 'כן, תתחיל', 'תודה, אני ממתין', 'מה מזג האוויר בחיפה?', 'תודה'
@@ -55,6 +56,7 @@ export async function selfTest () {
     });
     clearTimeout(nudge);
     ws.close();
+    for (let i = 0; i < 30 && !heard; i++) await new Promise((resolve) => setTimeout(resolve, 5000));
     fake.close();
     for (const [name, text] of Object.entries(fake.files)) console.log('בדיקה, קובץ:', name, JSON.stringify(text));
 }

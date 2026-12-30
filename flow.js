@@ -29,7 +29,7 @@ const WRITER = `אתה מתכנן שלוחת טלפון אינטראקטיבית
 - info: מידע חי שיוקרא אחרי say: time (שעה ותאריך), weather (value: שם עיר), zmanim (value: שם עיר), bus (value: מספר תחנה, אפשר {שם}), ai (value: ההוראה המלאה לבינה המלאכותית, אפשר {שם}).
 - next: השלב הבא, או end לסיום וניתוק, או goto:/3 למעבר לשלוחה 3.
 כל next חייב להיות id של שלב קיים, end או goto. שלב עם options חייב גם ask.
-דוגמה: [{"id":"menu","say":"לשעה הקישו 1. לסיום הקישו 2","ask":{"name":"choice","min":1,"max":1},"options":[{"value":"1","next":"clock"},{"value":"2","next":"end"}],"next":"menu"},{"id":"clock","say":"הנה השעה","info":"time","next":"menu"}]
+דוגמה: [{"id":"menu","say":"לשעה הקישו 1. לטיפ הקישו 2. לסיום הקישו 3","ask":{"name":"choice","min":1,"max":1},"options":[{"value":"1","next":"clock"},{"value":"2","next":"tip"},{"value":"3","next":"end"}],"next":"menu"},{"id":"clock","say":"הנה השעה","info":"time","next":"menu"},{"id":"tip","say":"הנה טיפ","info":"ai","value":"תן טיפ קצר לסדר בבית","next":"menu"}]
 עד 25 שלבים. הקהל שומר תורה ומצוות: תוכן נקי ומכובד, בלי פסיקת הלכה, ובלי בקשת סיסמאות או פרטי תשלום.
 אם הבקשה דורשת דבר שאין כאן, כמו שמירת נתונים, תשלום, הקלטה או חיבור לאתר אחר, החזר possible=false והסבר ב-reason. summary: תיאור במשפט או שניים של מה שהשלוחה עושה.`;
 
@@ -59,6 +59,18 @@ export function checkFlow (flow) {
             if (next !== 'end' && !ids.has(next) && !/^goto:\/(\d+(\/\d+)*)?$/.test(next)) throw new Error(`בשלב ${step.id} היעד ${next} אינו קיים`);
         }
     }
+    // שלב שאי אפשר להגיע אליו מעיד על תכנון שבור
+    const seen = new Set();
+    const visit = (id) => {
+        const step = steps.find((item) => item.id === id);
+        if (!step || seen.has(id)) return;
+        seen.add(id);
+        visit(step.next);
+        for (const item of step.options ?? []) visit(item.next);
+    };
+    visit(steps[0].id);
+    const lost = steps.filter((step) => !seen.has(step.id)).map((step) => step.id);
+    if (lost.length) throw new Error(`אי אפשר להגיע לשלבים ${lost.join(', ')}. שלב התפריט הראשון חייב לכלול ask ו-options, ומידע חי נכתב באותו שלב עם ה-say`);
     return { title: String(flow.title ?? '').slice(0, 60), steps };
 }
 
@@ -81,7 +93,7 @@ export function readFlow (values) {
 async function design (description) {
     let request = description;
     for (let attempt = 0; attempt < 3; attempt++) {
-        const plan = await writeJson(WRITER, request, SCHEMA, 12_000);
+        const plan = await writeJson(WRITER, request, SCHEMA, attempt ? 15_000 : 10_000);
         if (!plan.possible) return plan;
         try { return { ...plan, flow: checkFlow(plan) }; } catch (error) {
             console.error('[שלוחת API] תכנון לא תקין:', clean(error.message));

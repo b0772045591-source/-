@@ -11,6 +11,7 @@ const TZ = 'Asia/Jerusalem';
 const URLS = {
     geo: process.env.GEO_URL || 'https://geocoding-api.open-meteo.com/v1/search',
     weather: process.env.WEATHER_URL || 'https://api.open-meteo.com/v1/forecast',
+    met: process.env.MET_URL || 'https://api.met.no/weatherapi/locationforecast/2.0/compact',
     zmanim: process.env.ZMANIM_URL || 'https://www.hebcal.com/zmanim',
     bus: process.env.BUS_URL || 'https://open-bus-stride-api.hasadna.org.il'
 };
@@ -81,15 +82,56 @@ async function findPlace (city, english, country) {
 
 const SKY = { 0: 'בהיר', 1: 'בהיר ברובו', 2: 'מעונן חלקית', 3: 'מעונן', 45: 'ערפל', 48: 'ערפל', 51: 'טפטוף', 53: 'טפטוף', 55: 'טפטוף', 56: 'טפטוף קפוא', 57: 'טפטוף קפוא', 61: 'גשם קל', 63: 'גשם', 65: 'גשם חזק', 66: 'גשם קפוא', 67: 'גשם קפוא', 71: 'שלג קל', 73: 'שלג', 75: 'שלג כבד', 77: 'גרגירי שלג', 80: 'ממטרים', 81: 'ממטרים', 82: 'ממטרים חזקים', 85: 'ממטרי שלג', 86: 'ממטרי שלג', 95: 'סופת רעמים', 96: 'סופת רעמים וברד', 99: 'סופת רעמים וברד' };
 
+const forecasts = new Map();
 async function weather ({ city, city_english: english, country }) {
     const place = await findPlace(city, english, country);
+    const key = `${place.latitude},${place.longitude}`;
+    const saved = forecasts.get(key);
+    if (saved && Date.now() - saved.time < 15 * 60_000) return { place: String(city), ...saved.data };
+    let data;
+    try { data = await openMeteo(place); } catch (error) {
+        console.error('[מזג אוויר] מעבר לגיבוי:', error.message);
+        data = await metNorway(place);
+    }
+    if (forecasts.size > 300) forecasts.clear();
+    forecasts.set(key, { data, time: Date.now() });
+    return { place: String(city), ...data };
+}
+const weekday = (day) => new Intl.DateTimeFormat('he-IL', { weekday: 'long', timeZone: 'UTC' }).format(new Date(`${day}T12:00:00Z`));
+
+// גיבוי: המכון המטאורולוגי הנורווגי, MET Norway, ברישיון CC BY 4.0
+const MET_SKY = [[/thunder/, 'סופת רעמים'], [/snow/, 'שלג'], [/sleet/, 'גשם ושלג'], [/heavyrain/, 'גשם חזק'], [/lightrain/, 'גשם קל'], [/rainshowers/, 'ממטרים'], [/rain/, 'גשם'], [/fog/, 'ערפל'], [/partlycloudy/, 'מעונן חלקית'], [/cloudy/, 'מעונן'], [/fair/, 'בהיר ברובו'], [/clearsky/, 'בהיר']];
+const metSky = (code) => MET_SKY.find(([test]) => test.test(code ?? ''))?.[1] ?? '';
+async function metNorway (place) {
+    const data = await getJson(`${URLS.met}?${new URLSearchParams({ lat: place.latitude.toFixed(3), lon: place.longitude.toFixed(3) })}`, { 'user-agent': 'yemot-phone-assistant/2.0 github.com/b0772045591-source' });
+    const series = data.properties.timeseries;
+    const code = (item) => (item.data.next_1_hours ?? item.data.next_6_hours ?? item.data.next_12_hours)?.summary?.symbol_code;
+    const days = new Map();
+    for (const item of series) {
+        const day = new Date(item.time).toLocaleDateString('en-CA', { timeZone: place.timezone ?? TZ });
+        const list = days.get(day) ?? [];
+        list.push(item);
+        days.set(day, list);
+    }
+    const [first] = series;
+    return {
+        now: { temperature: Math.round(first.data.instant.details.air_temperature), sky: metSky(code(first)), wind_kmh: Math.round(first.data.instant.details.wind_speed * 3.6) },
+        days: [...days].slice(0, 4).map(([day, items]) => {
+            const temps = items.map((item) => item.data.instant.details.air_temperature);
+            // הסימן של שעת הצהריים מייצג את היום, וגשם בכל שעה מוזכר
+            const noon = items.find((item) => /T1[0-2]:/.test(item.time)) ?? items[0];
+            return { day: weekday(day), min: Math.round(Math.min(...temps)), max: Math.round(Math.max(...temps)), sky: metSky(code(noon)), rain_expected: items.some((item) => /rain|sleet|snow/.test(code(item) ?? '')) };
+        })
+    };
+}
+
+async function openMeteo (place) {
     const data = await getJson(`${URLS.weather}?${new URLSearchParams({
         latitude: place.latitude, longitude: place.longitude, timezone: place.timezone ?? TZ, forecast_days: '4',
         current: 'temperature_2m,apparent_temperature,weather_code,wind_speed_10m',
         daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max'
     })}`);
     return {
-        place: String(city), country: place.country_code === 'IL' || place.country_code === 'PS' ? 'ישראל' : place.country,
         now: { temperature: Math.round(data.current.temperature_2m), feels_like: Math.round(data.current.apparent_temperature), sky: SKY[data.current.weather_code] ?? '', wind_kmh: Math.round(data.current.wind_speed_10m) },
         days: data.daily.time.map((day, i) => ({
             day: new Intl.DateTimeFormat('he-IL', { weekday: 'long', timeZone: 'UTC' }).format(new Date(`${day}T12:00:00Z`)),
