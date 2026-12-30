@@ -9,29 +9,49 @@ const MODELS = (env.WRITER_MODELS || 'gemini-3.8-flash,gemini-3.5-flash-lite,gem
 const LIVE_URL = env.GEMINI_LIVE_URL || 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 const LIVE_MODEL = env.LIVE_MODEL || 'gemini-3.8-live';
 
-export async function writeJson (system, request, schema, timeoutMs = 25_000) {
-    let last;
-    for (const model of MODELS) {
-        try {
-            const res = await fetch(`${API}/models/${model}:generateContent`, {
-                method: 'POST',
-                headers: { 'content-type': 'application/json', 'x-goog-api-key': KEY },
-                body: JSON.stringify({
-                    systemInstruction: { parts: [{ text: system }] },
-                    contents: [{ role: 'user', parts: [{ text: request }] }],
-                    generationConfig: { responseMimeType: 'application/json', responseSchema: schema, maxOutputTokens: 12_000 }
-                }),
-                signal: AbortSignal.timeout(timeoutMs)
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(`${res.status} ${data.error?.message ?? ''}`);
-            return JSON.parse((data.candidates?.[0]?.content?.parts ?? []).filter((part) => part.text && !part.thought).map((part) => part.text).join(''));
-        } catch (error) {
-            last = error;
-            console.error(`[כתיבה] ${model}:`, clean(error.message));
-        }
-    }
-    throw new Error(`הכתיבה נכשלה: ${last?.name === 'TimeoutError' ? 'זמן' : 'שירות'}`);
+async function writeWith (model, system, request, schema, signal) {
+    const res = await fetch(`${API}/models/${model}:generateContent`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': KEY },
+        body: JSON.stringify({
+            systemInstruction: { parts: [{ text: system }] },
+            contents: [{ role: 'user', parts: [{ text: request }] }],
+            generationConfig: { responseMimeType: 'application/json', responseSchema: schema, maxOutputTokens: 12_000 }
+        }),
+        signal
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`${res.status} ${data.error?.message ?? ''}`);
+    return JSON.parse((data.candidates?.[0]?.content?.parts ?? []).filter((part) => part.text && !part.thought).map((part) => part.text).join(''));
+}
+
+// המודלים מתחרים: כל כמה שניות מצטרף עוד אחד, וכשאחד עמוס מנסים שוב עד שנגמר הזמן
+export function writeJson (system, request, schema, totalMs = 90_000) {
+    return new Promise((resolve, reject) => {
+        const stop = new AbortController();
+        const tried = {};
+        let turn = 0;
+        let running = 0;
+        const finish = (error, value) => { clearInterval(more); clearTimeout(timer); stop.abort(); if (error) reject(error); else resolve(value); };
+        const start = () => {
+            if (stop.signal.aborted || running >= MODELS.length) return;
+            const model = MODELS[turn++ % MODELS.length];
+            running++;
+            writeWith(model, system, request, schema, AbortSignal.any([stop.signal, AbortSignal.timeout(40_000)])).then(
+                (value) => { if (!stop.signal.aborted) finish(null, value); },
+                (error) => {
+                    running--;
+                    if (stop.signal.aborted) return;
+                    if (!tried[model]) console.error(`[כתיבה] ${model}:`, clean(error.message));
+                    tried[model] = true;
+                    setTimeout(start, turn < MODELS.length ? 0 : 1500);
+                }
+            );
+        };
+        const more = setInterval(start, 4000);
+        const timer = setTimeout(() => finish(new Error('הכתיבה נכשלה: השירות עמוס')), totalMs);
+        start();
+    });
 }
 
 // מקריא רשימת קטעים בקול אחד ומחזיר לכל קטע דגימות בקצב 8000

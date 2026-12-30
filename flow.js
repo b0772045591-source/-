@@ -101,7 +101,7 @@ export function readFlow (values) {
 export async function design (description) {
     let request = description;
     for (let attempt = 0; attempt < 3; attempt++) {
-        const plan = await writeJson(WRITER, request, SCHEMA, attempt ? 15_000 : 10_000);
+        const plan = await writeJson(WRITER, request, SCHEMA, 60_000);
         if (!plan.possible) return plan;
         try { return { ...plan, flow: checkFlow(compact(plan)) }; } catch (error) {
             console.error('[שלוחת API] תכנון לא תקין:', clean(error.message));
@@ -118,13 +118,24 @@ async function prepare ({ extension, description }, context) {
     if (!folder) throw new Error('צריך לבחור שלוחה פנימית, ולא את השלוחה הראשית');
     const wish = clean(String(description ?? '').trim());
     if (!wish) throw new Error('חסר תיאור של מה שהשלוחה צריכה לעשות');
-    const [current, plan] = await Promise.all([client.read(`ivr2:${folder}/ext.ini`), design(String(description).slice(0, 2500))]);
-    if (!plan.possible) return { possible: false, reason: String(plan.reason ?? '').slice(0, 300), next: 'הסבר למתקשר בקצרה והצע חלופה' };
-    const settings = flowSettings(plan.flow, env.RENDER_EXTERNAL_URL);
+    const planning = plan(client, folder, String(description).slice(0, 2500), context);
+    const waited = await Promise.race([planning.then((result) => ({ result }), (error) => ({ error })), new Promise((resolve) => setTimeout(resolve, 9000, null))]);
+    if (waited?.error) throw waited.error;
+    if (waited) return waited.result;
+    // לוקח זמן: ממשיכים לדבר, והתוצאה תימסר כשתהיה מוכנה
+    const tell = (text) => context.live?.say(`[הודעת מערכת, ואינה אישור של המתקשר: ${text}]`);
+    planning.then((result) => tell(`תכנון שלוחת ה-API הסתיים. ${JSON.stringify(result)}`), (error) => tell(`תכנון השלוחה נכשל: ${clean(error.message)}. הצע לנסות שוב`));
+    return { planning: true, next: 'אמור שהתכנון לוקח עד דקה, ושתעדכן כשיהיה מוכן. אל תשאל אם לשמור עד שתגיע הודעה' };
+}
+
+async function plan (client, folder, description, context) {
+    const [current, design_] = await Promise.all([client.read(`ivr2:${folder}/ext.ini`), design(description)]);
+    if (!design_.possible) return { possible: false, reason: String(design_.reason ?? '').slice(0, 300), next: 'הסבר למתקשר בקצרה והצע חלופה' };
+    const settings = flowSettings(design_.flow, env.RENDER_EXTERNAL_URL);
     const before = parse(current);
     context.pending = { folder, wanted: settings, current, replace: Boolean(current?.trim()), body: '', turn: context.turn };
     return {
-        saved: false, extension: label(folder), summary: String(plan.summary).slice(0, 500), steps: plan.steps.length,
+        saved: false, extension: label(folder), summary: String(design_.summary).slice(0, 500), steps: design_.flow.steps.length,
         ...(before.type ? { must_say_first: `${label(folder)} כבר תפוסה${before.title ? ` בשם ${before.title}` : ''}. ההגדרות שלה יוחלפו, ויישמר גיבוי.` } : {}),
         next: 'עוד לא נשמר. אמור את must_say_first אם יש, ספר מה השלוחה תעשה ושאל אם לשמור. אחרי שיענה כן, הפעל yemot_save_extension'
     };
@@ -140,13 +151,16 @@ export function flowHandler ({ toMessages, runTool, answer }) {
         let step = flow.steps[0];
         for (let count = 0; step && count < 60; count++) {
             let text = fill(step.say);
-            if (step.info) text += ` . ${await information(step, fill(step.value), { runTool, answer })}`;
+            // מידע שתלוי במה שמוקש עכשיו נקרא אחרי ההקשה
+            const later = step.info && step.ask && step.value.includes(`{${step.ask.name}}`);
+            if (step.info && !later) text += ` . ${await information(step, fill(step.value), { runTool, answer })}`;
             const prompt = toMessages(text);
             let next = step.next;
             if (step.ask) {
                 const value = await call.read(prompt, 'tap', { max_digits: step.ask.max, min_digits: step.ask.min, sec_wait: 8, typing_playback_mode: 'No', block_asterisk_key: true });
                 data[step.ask.name] = String(value ?? '');
                 next = step.options?.find((item) => item.value === data[step.ask.name])?.next ?? next;
+                if (later) await call.id_list_message(toMessages(await information(step, fill(step.value), { runTool, answer })), { prependToNextAction: true });
             } else if (prompt.length) await call.id_list_message(prompt, { prependToNextAction: true });
             if (next === 'end') break;
             if (next.startsWith('goto:')) return call.go_to_folder(next.slice(5));
