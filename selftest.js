@@ -31,6 +31,9 @@ export function fakeYemot () {
 }
 
 export async function selfTest () {
+    const { probe } = await import('./search.js');
+    await probe('שעות פתיחה דואר ישראל רבי עקיבא בני ברק');
+    await probe('שער הדולר היציג היום בנק ישראל');
     const fake = await fakeYemot();
     const context = { caller: 'בדיקה', turn: 0, api: fake.api };
     const lines = [
