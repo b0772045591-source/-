@@ -5,7 +5,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { declarations, runTool, toolGuide } from './tools.js';
 import { complete, outboundOpening, waitingResults } from './calls.js';
 import { VOICES } from './voices.js';
-import { greeting, saveProfile } from './profile.js';
+import { HELP, greeting, saveProfile } from './profile.js';
 import { addSecret, clean } from './yemot.js';
 
 const env = process.env;
@@ -497,7 +497,7 @@ class Call {
         if (!keys || this.ended || !this.ready) return;
         this.context.turn++;
         this.hush();
-        let text = `[המתקשר הקיש: ${keys}]`;
+        let text = keys === '0' ? `[המתקשר הקיש: 0. אם ביקשת ממנו להקיש מספר, זו התשובה. אחרת אמור בדיוק: ${HELP}]` : `[המתקשר הקיש: ${keys}]`;
         if (this.context.wantPassword) {
             this.context.typedPassword = keys;
             this.context.wantPassword = false;

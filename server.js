@@ -652,7 +652,7 @@ app.listen(PORT, async () => {
         console.log(`סריקת עלויות: ${seen} שלוחות`);
         for (const item of found) console.log('עלות אפשרית:', item);
     }
-    if (['code', 'full'].includes(process.env.TOOLS_TEST)) {
+    if (process.env.TOOLS_TEST === 'code') {
         const { codeTest } = await import('./selftest.js');
         await codeTest();
     }

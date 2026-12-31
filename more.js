@@ -15,7 +15,7 @@ const clock = () => new Date().toLocaleTimeString('en-GB', { timeZone: TZ, hour:
 
 /* ---------- מאגרים ממשלתיים ---------- */
 async function gov (resource, params) {
-    const data = await kit.getJson(`${GOV}?${new URLSearchParams({ resource_id: resource, limit: '5', ...params })}`, {}, 9000);
+    const data = await kit.getJson(`${GOV}?${new URLSearchParams({ resource_id: resource, limit: '40', ...params })}`, {}, 9000);
     if (!data.success) throw new Error('המאגר הממשלתי לא ענה עכשיו. אפשר לנסות שוב בעוד כמה דקות');
     return data.result?.records ?? [];
 }
@@ -33,7 +33,8 @@ async function company ({ name, number }) {
     if (!id && text.length < 2) throw new Error('חסר שם חברה או מספר חברה');
     const rows = await gov('f004176c-b85f-4542-8901-7b3176f9a054', { q: id || text });
     if (!rows.length) throw new Error('לא נמצאה חברה כזו ברשם החברות. עסק פרטי, עוסק מורשה או עמותה אינם רשומים שם');
-    return { companies: rows.map((row) => ({ name: row['שם חברה'], number: row['מספר חברה'], status: row['סטטוס חברה'], city: row['שם עיר'], founded: row['תאריך התאגדות'], purpose: row['מטרת החברה'] })), source: 'רשם החברות' };
+    const active = (row) => Number(row['סטטוס חברה'] === 'פעילה');
+    return { companies: rows.sort((a, b) => active(b) - active(a)).slice(0, 6).map((row) => ({ name: row['שם חברה'], number: row['מספר חברה'], status: row['סטטוס חברה'], city: row['שם עיר'], founded: row['תאריך התאגדות'], purpose: row['מטרת החברה'] })), source: 'רשם החברות' };
 }
 
 /* ---------- מקומות קרובים ---------- */
@@ -44,16 +45,26 @@ const KINDS = {
     books: ['חנות ספרים', '[shop=books]'], laundry: ['מכבסה', '[shop~"^(laundry|dry_cleaning)$"]'], playground: ['גן משחקים', '[leisure=playground]'], park: ['פארק', '[leisure=park]'], hotel: ['בית הארחה', '[tourism~"^(hotel|guest_house)$"]']
 };
 const distance = (a, b) => { const r = Math.PI / 180; const x = (b.lon - a.longitude) * r * Math.cos((a.latitude + b.lat) / 2 * r); const y = (b.lat - a.latitude) * r; return Math.round(Math.hypot(x, y) * 6371000); };
-async function nearby ({ kind, city, city_english: english, street }) {
+async function nearby ({ kind, city, city_english: english, street }, context) {
     const type = KINDS[kind];
     if (!type) throw new Error(`הסוגים האפשריים: ${Object.keys(KINDS).join(', ')}`);
     const place = await kit.findPlace(city, english);
     const query = `[out:json][timeout:9];nwr(around:4000,${place.latitude},${place.longitude})${type[1]};out center tags 120;`;
     let data;
     for (const url of OVERPASS) {
-        try { data = await kit.getJson(`${url}?${new URLSearchParams({ data: query })}`, {}, 9000); break; } catch { /* השרת הבא */ }
+        try {
+            const res = await fetch(url, { method: 'POST', headers: { 'user-agent': 'yemot-phone-assistant/1.0 (+https://claude-yemot.onrender.com)', accept: '*/*' }, body: new URLSearchParams({ data: query }), signal: AbortSignal.timeout(9000) });
+            if (!res.ok) throw new Error(`${res.status}`);
+            data = await res.json();
+            break;
+        } catch (error) { console.log('[מקומות]', new URL(url).host, clean(error.message).slice(0, 60)); }
     }
-    if (!data) throw new Error('שירות המפות החינמי עמוס עכשיו. אפשר לנסות שוב בעוד דקה, או לבקש חיפוש באינטרנט');
+    if (!data) {
+        // המפה לא ענתה: עוברים לבד לחיפוש באינטרנט
+        const { result, error } = await kit.search(`${type[0]} ב${city}${street ? ` רחוב ${street}` : ''} כתובת טלפון ושעות פתיחה`, context);
+        if (error) throw new Error('גם שירות המפות וגם החיפוש לא ענו עכשיו. אפשר לנסות שוב בעוד כמה דקות');
+        return { kind: type[0], city, from_web: result.results, note: result.note };
+    }
     const wanted = String(street ?? '').trim();
     const items = (data.elements ?? []).map((item) => {
         const tags = item.tags ?? {};

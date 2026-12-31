@@ -1,4 +1,5 @@
 import { moreDeclarations, moreGuide, moreHandlers, useMoreKit } from './more.js';
+import { plusDeclarations, plusGuide, plusHandlers, usePlusKit } from './plus.js';
 import { profileDeclarations, profileGuide, profileHandlers } from './profile.js';
 import { adminDeclarations, adminGuide, adminHandlers } from './admin.js';
 import { callDeclarations, callGuide, callHandlers, outboundDeclarations, outboundGuide, outboundHandlers } from './calls.js';
@@ -234,7 +235,7 @@ export function declarations (context) {
     list.push(fn('web_search', 'חיפוש באינטרנט: חדשות, מחירים, טלפונים ושעות של עסקים ומוסדות, וכל מידע עדכני או שאינך בטוח בו', { query: param('מה לחפש, כשאלה מלאה וברורה בעברית, כולל מקום או תאריך אם נאמרו'), news: param('true רק כשמבקשים חדשות מהימים האחרונים', 'BOOLEAN') }, ['query']));
     if (context.mail) list.push(fn('leave_message', 'שולח למייל של בעל הקו הודעה שהמתקשר השאיר. להפעיל רק אחרי שהמתקשר אישר את הנוסח', { name: param('שם המתקשר'), phone: param('מספר לחזרה, אם מסר'), message: param('תוכן ההודעה, מלא ומדויק') }, ['message']));
     list.push(fn('set_voice', 'מחליף את הקול של העוזר בשיחה', { voice: param('שם הקול באנגלית מתוך רשימת הקולות') }, ['voice']));
-    return [...list, ...profileDeclarations(fn, param), ...moreDeclarations(fn, param), ...extraDeclarations(fn, param), ...callDeclarations(fn, param), ...adminDeclarations(fn, param), ...flowDeclarations(fn, param), ...mediaDeclarations(fn, param)];
+    return [...list, ...profileDeclarations(fn, param), ...moreDeclarations(fn, param), ...plusDeclarations(fn, param), ...extraDeclarations(fn, param), ...callDeclarations(fn, param), ...adminDeclarations(fn, param), ...flowDeclarations(fn, param), ...mediaDeclarations(fn, param)];
 }
 
 export function toolGuide (context) {
@@ -248,6 +249,7 @@ ${context.mail ? 'אם המתקשר רוצה להשאיר הודעה לבעל ה
 ${profileGuide(context)}
 ${extraGuide()}
 ${moreGuide()}
+${plusGuide()}
 ${callGuide()}
 אפשר להחליף את הקול שלך עם set_voice. אם ביקשו רק קול של גבר או אישה, בחר אחד מתאים. אם שאלו אילו קולות יש, תאר בעברית שלושה או ארבעה, בלי השמות באנגלית. הקולות: ${voiceList()}.
 ${adminGuide()}
@@ -258,8 +260,9 @@ ${mediaGuide()}
 }
 
 useKit({ getJson, findPlace });
-useMoreKit({ getJson, findPlace });
-const handlers = { get_time: () => now(), get_weather: weather, get_zmanim: zmanim, get_bus_arrivals: bus, leave_message: leaveMessage, web_search: webSearch, ...adminHandlers, set_voice: setVoice, ...profileHandlers, ...moreHandlers, ...extraHandlers, ...callHandlers, ...flowHandlers, ...mediaHandlers };
+useMoreKit({ getJson, findPlace, search: (query, context) => runTool('web_search', { query }, context) });
+usePlusKit({ getJson, findPlace });
+const handlers = { get_time: () => now(), get_weather: weather, get_zmanim: zmanim, get_bus_arrivals: bus, leave_message: leaveMessage, web_search: webSearch, ...adminHandlers, set_voice: setVoice, ...profileHandlers, ...moreHandlers, ...plusHandlers, ...extraHandlers, ...callHandlers, ...flowHandlers, ...mediaHandlers };
 
 export async function runTool (name, args, context) {
     if (context.outbound && Object.hasOwn(outboundHandlers, name)) return { result: await outboundHandlers[name](args ?? {}, context) };
