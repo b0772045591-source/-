@@ -67,6 +67,7 @@ export async function codeTest () {
     const { fetchPublic } = await import('./sandbox.js');
     for (const url of ['https://www.hebcal.com/converter?cfg=json&date=2026-12-31&g2h=1', 'https://127.0.0.1/']) await fetchPublic('GET', url).then((reply) => console.log('בדיקת רשת:', reply.status, Boolean(reply.json)), (error) => console.log('בדיקת רשת:', error.message));
     const wishes = [
+        'לוח הודעות: מנהל עם קוד 5599 אומר הודעה בקול ומאשר אותה, וכל מתקשר שומע את חמש ההודעות האחרונות. מתקשר יכול גם להשאיר את שמו לרשימת הנוכחות',
         'סקר: האם לקיים את השיעור ביום שלישי או רביעי. כל מספר מצביע פעם אחת. מנהל עם קוד 4821 שומע תוצאות',
         'חידון חשבון לילדים, לוח הכפל, עשר שאלות, ניקוד, ושיא אישי שנשמר לכל מספר טלפון',
         'הרשמה להסעה: בוחרים יום מראשון עד חמישי וכמה מקומות. עד 14 מקומות ביום. אפשר לבטל. מנהל עם קוד 7788 שומע כמה נרשמו',
@@ -77,6 +78,15 @@ export async function codeTest () {
             let app = await writeApp(wish);
             console.log('בדיקת קוד:', Date.now() - start, app.possible, app.reason ?? '', app.title, '|', app.summary);
             for (const part of String(app.code ?? '').match(/[^]{1,3000}/g) ?? []) console.log('קוד:', JSON.stringify(part));
+            if (wish.startsWith('סקר') && app.possible) {
+                // שמירה אמיתית בימות והפעלה דרך הכתובת, כמו בשיחה
+                const { saveApp } = await import('./apps.js');
+                const id = await saveApp(app, 'selftest');
+                const step = async (values) => (await fetch(`http://127.0.0.1:${process.env.PORT || 3000}/app/${id}`, { method: 'POST', body: new URLSearchParams({ ApiCallId: `t${id}`, ApiPhone: '0000000001', ApiDID: '000', ApiExtension: '1', ...values }) })).text();
+                const first = await step({});
+                console.log('בדיקת הפעלה:', first.slice(0, 300));
+                console.log('בדיקת הפעלה, אחרי הקשה:', (await step({ [/read=.*=([^,=]+),/.exec(first)?.[1] ?? 'x']: '1' })).slice(0, 300));
+            }
             if (wish.startsWith('סקר')) { app = await writeApp('להוסיף גם אפשרות לשמוע מה השעה', app); console.log('בדיקת שיפור:', app.possible, app.summary); }
         } catch (error) { console.log('בדיקת קוד נכשלה:', Date.now() - start, error.message); }
     }

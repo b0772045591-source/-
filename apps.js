@@ -17,7 +17,8 @@ const day = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerus
 const DOCS = `הקוד הוא JavaScript רגיל, בלי import, require, fetch, setTimeout או export. חובה להגדיר async function main(call). לכל שיחה main רצה מההתחלה. כשהיא מסתיימת השיחה מתנתקת.
 כל הפעולות אסינכרוניות, וחובה await לפני כל אחת:
 - await call.say(text): מקריא טקסט.
-- await call.ask(text, { min, max, seconds }): מקריא טקסט ומחזיר מחרוזת של הספרות שהוקשו, או '' אם לא הוקש כלום. min ו-max הם מספר הספרות, ברירת מחדל 1. אי אפשר לקבל דיבור או אותיות, רק ספרות.
+- await call.ask(text, { min, max, seconds }): מקריא טקסט ומחזיר מחרוזת של הספרות שהוקשו, או '' אם לא הוקש כלום. min ו-max הם מספר הספרות, ברירת מחדל 1. מתקבלות רק ספרות.
+- await call.listen(text): מקריא טקסט, מקליט דיבור ומחזיר תמלול בעברית, או ''. המערכת מוסיפה לבד 'דברו אחרי הצליל ובסיום הקישו סולמית'. התמלול עלול לטעות, לכן הקרא אותו ובקש אישור. עובד רק במערכת של בעל הקו, ובמערכת אחרת זורק שגיאה, לכן עטוף ב-try/catch והסבר למתקשר. להשתמש רק אם צריך מלל, כמו שם או הודעה.
 - await call.goTo('/3'): עובר לשלוחה אחרת ומסיים. await call.hangup(): מנתק. call.phone: מספר הטלפון של המתקשר, מחרוזת שעשויה להיות ריקה.
 - await info.now(): אובייקט { hour, minute, weekday (1 ראשון עד 7 שבת), date: 'YYYY-MM-DD' } לפי שעון ישראל. לא להשתמש ב-Date בשביל השעה.
 - await info.time(), info.weather('חיפה'), info.zmanim('חיפה'), info.shabbat('חיפה'), info.bus('20269'), info.currency('USD'), info.source('Psalms 20'): מחזירות משפט מוכן להקראה בעברית.
@@ -37,7 +38,7 @@ ${DOCS}
 - כל מתקשר משנה או מבטל רק מה שהוא עצמו שמר. אם call.phone ריק ונדרש זיהוי, הסבר שצריך להתקשר ממספר גלוי.
 - קוד קריא עם שורות חדשות, עד 250 שורות. בלי הערות ארוכות.
 החזר possible, reason, title (שם קצר בעברית), summary (שניים או שלושה משפטים פשוטים בעברית: מה המתקשר שומע ומה כל מקש עושה), code.
-אם הבקשה דורשת דבר שאי אפשר, כמו תשלום, חיוג לאנשים, שליחת הודעות או הקלטת קול, החזר possible=false והסבר קצר ב-reason. אם רק חלק אינו אפשרי, בנה את השאר וציין זאת ב-summary.`;
+אם הבקשה דורשת דבר שאי אפשר, כמו תשלום, חיוג לאנשים, שליחת הודעות או השמעת הקלטות, החזר possible=false והסבר קצר ב-reason. אם רק חלק אינו אפשרי, בנה את השאר וציין זאת ב-summary.`;
 const STRING = { type: 'STRING' };
 const SCHEMA = { type: 'OBJECT', properties: { possible: { type: 'BOOLEAN' }, reason: STRING, title: STRING, summary: STRING, code: STRING }, required: ['possible', 'title', 'summary', 'code'] };
 
@@ -100,6 +101,7 @@ export async function rehearse (code, { get = fetchPublic } = {}) {
                 trail.push(`הוקש: ${value}`);
                 return value;
             }
+            if (name === 'listen') { check(args[0]); streak = 0; asked++; if (++turns > 14) throw new Finish({ type: 'hangup' }); return first === '' ? '' : 'משה כהן'; }
             if (name === 'goTo') { if (!/^\/?(\d+(\/\d+)*)?$/.test(args[0])) throw Object.assign(new Error(`היעד ${args[0]} אינו שלוחה`), { fatal: true }); throw new Finish({ type: 'goTo' }); }
             if (name === 'hangup') throw new Finish({ type: 'hangup' });
             if (name === 'now') return clock();
@@ -242,14 +244,14 @@ const aiAllowed = (id) => {
     return count < AI_PER_DAY;
 };
 
-export function appHandler ({ toMessages, runTool, answer, information }) {
+export function appHandler ({ toMessages, runTool, answer, information, listen }) {
     return async (call) => {
         const id = String(call.req?.params?.id ?? '');
         const app = await loadApp(id);
         if (!app) return call.id_list_message(toMessages('השלוחה הזו לא נמצאה בשרת'));
         if (running >= 40) return call.id_list_message(toMessages('יש עומס. נסו שוב בעוד דקה'));
         const dataId = app.data ?? id;
-        const count = { ai: 0, search: 0, http: 0 };
+        const count = { ai: 0, search: 0, http: 0, listen: 0 };
         let empty = 0;
         let store;
         const phone = async (action) => { try { return await action(); } catch (error) { error.fatal = true; throw error; } };
@@ -263,6 +265,11 @@ export function appHandler ({ toMessages, runTool, answer, information }) {
                 // אף אחד לא מקיש: לא משאירים שיחה פתוחה לנצח
                 if (empty >= 4) throw new Finish({ type: 'hangup' });
                 return keys;
+            }
+            if (name === 'listen') {
+                if (++count.listen > 10) throw new Error('יותר מדי הקלטות בשיחה אחת');
+                if (!aiAllowed(dataId)) throw new Error('הגענו למספר התמלולים היומי');
+                try { return await listen(call, args[0].slice(0, 1500)); } catch (error) { if (/^(Exit|Hangup|Timeout)Error$/.test(error.constructor?.name)) error.fatal = true; throw error; }
             }
             if (name === 'goTo') throw new Finish({ type: 'goTo', folder: args[0] });
             if (name === 'hangup') throw new Finish({ type: 'hangup' });

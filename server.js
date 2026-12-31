@@ -407,6 +407,15 @@ async function recordQuestion (call, prompt) {
     }
 }
 
+// דיבור חופשי בשלוחות שהעוזר כתב: ההקלטה מתומללת ב-Gemini, בלי זיהוי הדיבור של ימות. רק במערכת של בעל הקו
+async function hearSpeech (call, text) {
+    const mine = digits(YEMOT_TOKEN.split(':')[0]);
+    if (!yemotReady || !YEMOT_TOKEN.includes(':') || digits(call.did) !== mine) throw new Error('דיבור חופשי אפשרי רק במערכת הראשית');
+    const audio = await recordQuestion(call, toMessages(`${text}. דברו אחרי הצליל ובסיום הקישו סולמית`));
+    if (!audio) return '';
+    return (await ask([{ role: 'user', audio }]))?.heard ?? '';
+}
+
 const router = YemotRouter({
     timeout: '15m',
     uncaughtErrorHandler: (error, call) => {
@@ -635,7 +644,7 @@ if (flowPath) {
 // שלוחות שהעוזר כתב להן קוד. לכל אחת כתובת אקראית משלה
 if (appsReady()) {
     const appRouter = YemotRouter({ timeout: '5m', uncaughtErrorHandler: (error, call) => { console.error('שגיאה בשלוחת קוד:', error.message); return call.id_list_message(toMessages('אירעה תקלה. נסו שוב מאוחר יותר')); } });
-    appRouter.all('/:id', appHandler({ toMessages, runTool, answer: async (text) => (await ask([{ role: 'user', text }]))?.answer ?? 'התשובה אינה זמינה כרגע', information: sayInfo }));
+    appRouter.all('/:id', appHandler({ toMessages, runTool, answer: async (text) => (await ask([{ role: 'user', text }]))?.answer ?? 'התשובה אינה זמינה כרגע', information: sayInfo, listen: hearSpeech }));
     app.use('/app', appRouter.asExpressRouter);
 }
 if (JOIN_CODE) app.use(`/join/${encodeURIComponent(JOIN_CODE)}`, joinRouter.asExpressRouter);
@@ -650,7 +659,7 @@ app.listen(PORT, async () => {
         const { scanCosts } = await import('./costs.js');
         const { seen, found } = await scanCosts(YEMOT_TOKEN);
         console.log(`סריקת עלויות: ${seen} שלוחות`);
-        for (const item of found) console.log('עלות אפשרית:', item);
+        for (const item of found) console.log('עלות אפשרית:', item.text);
     }
     if (process.env.TOOLS_TEST === 'code') {
         const { codeTest } = await import('./selftest.js');

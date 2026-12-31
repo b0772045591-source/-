@@ -20,6 +20,7 @@ const call = {
     phone: __phone,
     say: (text) => __do('say', String(text)),
     ask: (text, options) => __do('ask', String(text), options || {}),
+    listen: (text) => __do('listen', String(text)),
     goTo: (folder) => __do('goTo', String(folder)),
     hangup: () => __do('hangup')
 };

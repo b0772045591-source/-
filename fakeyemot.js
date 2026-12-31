@@ -14,7 +14,7 @@ export function fakeYemot () {
             const what = p.get('what');
             if (command === 'GetTextFile') return send(what in files ? { responseStatus: 'OK', contents: files[what] } : { responseStatus: 'ERROR', message: 'file does not exist' });
             if (command === 'UploadTextFile') { files[what] = p.get('contents'); return send({ responseStatus: 'OK' }); }
-            if (command === 'GetIVR2Dir') return send({ responseStatus: 'OK', dirs: [], files: Object.keys(files).filter((name) => name.startsWith(`${p.get('path')}/`) && /\.(tts|wav)$/.test(name)).map((name) => ({ name: name.split('/').at(-1) })) });
+            if (command === 'GetIVR2Dir') return send({ responseStatus: 'OK', dirs: [], files: Object.keys(files).filter((name) => name.startsWith(`${p.get('path')}/`) && /\.(tts|wav)$/.test(name)).map((name) => ({ name: name.split('/').at(-1) })), ini: Object.keys(files).filter((name) => name.startsWith(`${p.get('path')}/backup-`)).map((name) => ({ name: name.split('/').at(-1) })) });
             if (command === 'CallExtensionBridging') { files.called = `${p.get('phones')} ${p.get('ivrPath')}`; return send({ responseStatus: 'OK', callsCount: 1, bilingPerCall: 0.1 }); }
             if (command === 'UploadFile') { const name = /name="path"\r\n\r\nivr2:([^\r]+)/.exec(body)?.[1]; files[`ivr2:${name}`] = `[קול ${body.length}]`; return send({ responseStatus: 'OK' }); }
             if (command === 'UpdateExtension') {
