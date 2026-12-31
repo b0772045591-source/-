@@ -1,5 +1,6 @@
 // הגדרת שלוחות בימות המשיח בשיחה: המתקשר נכנס עם מספר מערכת וסיסמה, ומאשר כל שינוי
 import { SetupError, YemotClient } from './yemot.js';
+import { requireApi } from './control.js';
 import { COMMON, DETAILS, PAID, TYPES } from './extensions.js';
 
 // בלי PAID_CALLS=yes לא מגדירים שלוחות שצורכות יחידות
@@ -140,6 +141,8 @@ async function prepare ({ extension, settings, mode, text_file: file, text }, co
     const before = parse(current);
     if (!current?.trim() && !wanted.type) throw new Error('השלוחה חדשה, ולכן צריך להגדיר לה גם type');
     const type = wanted.type ?? before.type;
+    // גם שינוי של שלוחת API קיימת, וגם כתובת שרת בכל סוג אחר
+    if (type === 'api' || Object.keys(wanted).some((name) => /^api_/.test(name))) requireApi(context);
     if (!UNITS_ALLOWED && wanted.type && PAID[wanted.type]) throw new Error(`הסוג הזה ${PAID[wanted.type].replace(/^סוג זה /, '')}, ולכן הוא כבוי. חלופות בלי עלות: מעבר למערכת אחרת של ימות המשיח ב-routing_yemot, מספר 1800 ב-routing_1800, תא קולי או הקלטת הודעה, חדר ועידה, או שלוחת API חכמה`);
     if (!UNITS_ALLOWED && Object.entries(wanted).some(([name, value]) => /tzintuk/.test(name) && !/^no$/i.test(value))) throw new Error('הפעלת צינתוקים עולה יחידות, ולכן היא כבויה');
     for (const name of Object.keys(wanted)) wanted[name] = fixPath(name, wanted[name], type);

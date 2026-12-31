@@ -1,6 +1,7 @@
 // שלוחות API שהעוזר בונה לפי תיאור. ההגדרות נשמרות ב-ext.ini של השלוחה, והשרת הזה מפעיל אותן
 import { createHash } from 'node:crypto';
 import { connected, folderOf, label, parse } from './admin.js';
+import { mayBuildApi, requireApi } from './control.js';
 import { writeJson } from './gemini.js';
 import { appId, appLimit, appLink, appsReady, loadApp, saveApp, writeApp } from './apps.js';
 import { clean } from './yemot.js';
@@ -119,6 +120,7 @@ export async function design (description) {
 }
 
 async function prepare ({ extension, description, improve_existing: improve }, context) {
+    requireApi(context);
     const client = connected(context);
     if (!env.RENDER_EXTERNAL_URL || (!flowPath && !appsReady())) throw new Error('שלוחות API אינן מופעלות בשרת');
     const folder = folderOf(extension);
@@ -226,10 +228,10 @@ async function information (step, value, { runTool, answer }) {
 }
 
 export const flowHandlers = { yemot_prepare_api_extension: prepare };
-export const flowDeclarations = (fn, param) => [fn('yemot_prepare_api_extension', 'כותב קוד לשלוחת API חדשה לפי תיאור, בודק אותו ומכין לשמירה: תפריטים, הקשות, חישובים, שמירת נתונים, סקרים, הרשמה, משחקים, מידע חי, בינה מלאכותית וחיבור לשרת או API של המתקשר. גם משפר שלוחה כזו שכבר קיימת. דורש כניסה קודמת. אינו שומר', {
+export const flowDeclarations = (fn, param, context) => !mayBuildApi(context) ? [] : [fn('yemot_prepare_api_extension', 'כותב קוד לשלוחת API חדשה לפי תיאור, בודק אותו ומכין לשמירה: תפריטים, הקשות, חישובים, שמירת נתונים, סקרים, הרשמה, משחקים, מידע חי, בינה מלאכותית וחיבור לשרת או API של המתקשר. גם משפר שלוחה כזו שכבר קיימת. דורש כניסה קודמת. אינו שומר', {
     extension: param('מספר השלוחה'), description: param('תיאור מלא ומדויק של מה שהשלוחה עושה: מה נאמר, מה מקישים, מה קורה בכל בחירה, מה נשמר, וכל טקסט, מספר או כתובת שהמתקשר מסר. בשיפור: מה לשנות'),
     improve_existing: param('true כשמבקשים לשנות או לתקן שלוחה קיימת שהעוזר כתב', 'BOOLEAN')
 }, ['extension', 'description'])];
-export const flowGuide = () => `אתה יכול לכתוב קוד לשלוחות API, והוא רץ בשרת של הקו בלי עלות. כשהמתקשר מבקש שלוחת API, שלוחה חכמה או משהו שאין לו סוג מוכן: היכנס למערכת עם yemot_login, ברר בשתיים או שלוש שאלות מה השלוחה צריכה לעשות, והפעל yemot_prepare_api_extension. השמירה ב-yemot_save_extension.
+export const flowGuide = (context) => !mayBuildApi(context) ? 'יצירה, שינוי או חיבור של שלוחות API פתוחים רק למנהלי הקו, כי הקוד רץ בשרת של הקו. אם מתקשר מבקש זאת, הסבר את הסיבה, והצע שלוחה מסוג אחר או להשאיר הודעה למנהל.' : `אתה יכול לכתוב קוד לשלוחות API, והוא רץ בשרת של הקו בלי עלות. כשהמתקשר מבקש שלוחת API, שלוחה חכמה או משהו שאין לו סוג מוכן: היכנס למערכת עם yemot_login, ברר בשתיים או שלוש שאלות מה השלוחה צריכה לעשות, והפעל yemot_prepare_api_extension. השמירה ב-yemot_save_extension.
 דוגמאות להציע: סקר או הצבעה עם תוצאות, הרשמה לאירוע לפי מספר טלפון, מונה או רשימת תורנים, חידון עם ניקוד, מחשבון, לוח הודעות שמנהל מעדכן בהקשות, קו מידע, תרגול חשבון לילדים, עוזר חכם בנושא מסוים, רישום שמות והודעות בדיבור, ובדיקת מידע משרת של המתקשר.
 חיבור לשרת קיים של המתקשר: אם השרת שלו כבר מדבר בשפה של ימות, הגדר שלוחה מסוג api עם api_link והכתובת. אם יש לו רק כתובת שמחזירה מידע, כתוב שלוחה שפונה אליה, ומסור את הכתובת המלאה בתיאור. כתובת מבקשים לומר לאט, חוזרים עליה ומאשרים.`;

@@ -41,7 +41,7 @@ export async function selfTest () {
                 const functionResponses = [];
                 for (const { id, name, args } of message.toolCall.functionCalls) {
                     // בבדיקת מנהל שום שינוי לא נשמר
-                    const response = asManager && /confirm|save|leave|clear/.test(name) ? { error: 'בדיקה בלבד' } : await runTool(name, args, context);
+                    const response = asManager && /confirm|save|leave|clear/.test(name) ? { error: context.turn <= (context.managerPending?.turn ?? -1) ? 'השינוי לא בוצע, כי המנהל עוד לא אישר. אל תאמר שבוצע. הקרא לו את הסיכום, שאל אם לבצע וחכה לתשובה' : 'בדיקה בלבד, לא בוצע' } : await runTool(name, args, context);
                     if (asManager) console.log('בדיקה, סיכום:', String(response.result?.summary ?? '').replace(/\d{7,}/g, '***'));
                     console.log('בדיקה, כלי:', name, JSON.stringify(args).slice(0, 400), '=>', JSON.stringify(response.error ?? (name === 'web_search' ? response.result.results.map((item) => `${item.site}: ${item.text.slice(0, 120)}`) : 'תקין')));
                     functionResponses.push({ id, name, response });

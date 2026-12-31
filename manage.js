@@ -1,5 +1,6 @@
 // פעולות ניהול נוחות במערכת של המתקשר: ביטול שינוי, העתקת שלוחה ואיתור עלויות. השמירה תמיד דרך yemot_save_extension, אחרי אישור
 import { connected, folderOf, label, list, parse } from './admin.js';
+import { requireApi } from './control.js';
 import { scanCosts } from './costs.js';
 import { PAID, TYPES } from './extensions.js';
 
@@ -21,6 +22,7 @@ async function undo ({ extension }, context) {
     const name = names.at(-1);
     const [old, current] = await Promise.all([client.read(`ivr2:${folder}/${name}`), client.read(`ivr2:${folder}/ext.ini`)]);
     const wanted = parse(old);
+    if (wanted.type === 'api' || parse(current).type === 'api') requireApi(context);
     hold(context, folder, wanted, current);
     const at = /(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)/.exec(name);
     return { saved: false, extension: label(folder), now: describe(parse(current)), will_return_to: describe(wanted), backup_from: `${at[3]}.${at[2]}.${at[1]} ${at[4]}:${at[5]}`, next: 'ספר למה חוזרים ומאיזה מועד, ושאל אם לשחזר. גם המצב הנוכחי יישמר בגיבוי. אחרי כן הפעל yemot_save_extension' };
@@ -33,6 +35,7 @@ async function copy ({ from, to }, context) {
     const [text, current] = await Promise.all([client.read(`ivr2:${source}/ext.ini`), client.read(`ivr2:${target}/ext.ini`)]);
     if (!text?.trim()) throw new Error(`ב${label(source)} אין הגדרות להעתיק`);
     const wanted = parse(text);
+    if (wanted.type === 'api') requireApi(context);
     hold(context, target, wanted, current);
     return { saved: false, copy: describe(wanted), from: label(source), to: label(target), ...(current?.trim() ? { must_say_first: `${label(target)} כבר תפוסה: ${describe(parse(current))}. ההגדרות שלה יוחלפו, ויישמר גיבוי.` } : {}), next: 'ציין שמועתקות ההגדרות בלבד, בלי ההקלטות ובלי השלוחות הפנימיות. שאל אם להעתיק, ואחרי כן הפעל yemot_save_extension' };
 }
