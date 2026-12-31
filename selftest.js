@@ -54,7 +54,7 @@ export async function selfTest () {
             said += content?.outputTranscription?.text ?? '';
             if (content?.turnComplete) {
                 if (said) context.turn++;
-                console.log('בדיקה, עוזר:', said);
+                console.log('בדיקה, עוזר:', said.replace(/(?:\d[ -]?){7,}/g, '*** '));
                 const spoke = said;
                 said = '';
                 if (spoke) { clearTimeout(waiting); waiting = setTimeout(next, 4000); }
