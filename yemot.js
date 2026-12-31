@@ -49,6 +49,7 @@ export class YemotClient {
         const data = await this.post(command, params, await this.token());
         if (data.responseStatus === 'OK') return data;
         if (!/does not exist/.test(data.message)) console.error(`[מערכת] ${command}:`, clean(`${data.responseStatus} ${data.message ?? ''}`));
+        if (/MFA_REQUIRED/i.test(`${data.responseStatus} ${data.message}`)) throw new SetupError('המערכת הזו דורשת אימות דו-שלבי, ולכן ימות המשיח לא מאפשרת להיכנס אליה מכאן עם סיסמה בלבד. הסיסמה עצמה התקבלה. רק בעל המערכת יכול לשנות זאת, בהגדרות האבטחה באתר הניהול של ימות');
         if (/FORBIDDEN|token|session/i.test(`${data.responseStatus} ${data.message}`)) throw new SetupError('הטוקן שהוגדר בשלוחה אינו תקין, או שאין לו הרשאה מתאימה');
         const error = new Error(`${command}: ${data.message ?? data.responseStatus}`);
         error.response = data;
