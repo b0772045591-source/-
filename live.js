@@ -8,6 +8,7 @@ import { VOICES } from './voices.js';
 import { HELP, greeting, saveProfile } from './profile.js';
 import { addSecret, clean } from './yemot.js';
 import { makeLeveler } from './audio.js';
+import { codeTyped, dailyMs, managerGreeting } from './control.js';
 
 const env = process.env;
 const num = (name, fallback) => Number(env[name]) || fallback;
@@ -379,7 +380,7 @@ class Call {
         if (active.length >= MAX_ALL_CALLS || (shared && active.filter((call) => !call.sip.ownKey).length >= MAX_CALLS)) { log('הקו מלא'); return this.refuse(486, 'Busy Here'); }
         this.usageKey = `${this.sip.username}/${this.caller}`;
         const left = Math.min(
-            PHONE_DAILY_MS - (limits.phones.get(this.usageKey) ?? 0),
+            (this.context.own ? dailyMs(this.caller, PHONE_DAILY_MS) : PHONE_DAILY_MS) - (limits.phones.get(this.usageKey) ?? 0),
             shared ? LINE_DAILY_MS - limits.shared : Infinity,
             shared && this.sip.guest ? GUEST_DAILY_MS - (limits.systems.get(this.sip.username) ?? 0) : Infinity
         );
@@ -503,9 +504,12 @@ class Call {
         this.hush();
         let text = keys === '0' ? `[המתקשר הקיש: 0. אם ביקשת ממנו להקיש מספר, זו התשובה. אחרת אמור בדיוק: ${HELP}]` : `[המתקשר הקיש: ${keys}]`;
         if (this.context.wantPassword) {
-            this.context.typedPassword = keys;
             this.context.wantPassword = false;
-            text = '[המתקשר הקיש את הסיסמה והיא שמורה בשרת. הפעל עכשיו yemot_login בלי סיסמה]';
+            if (this.context.managerCode) text = codeTyped(keys, this.context);
+            else {
+                this.context.typedPassword = keys;
+                text = '[המתקשר הקיש את הסיסמה והיא שמורה בשרת. הפעל עכשיו yemot_login בלי סיסמה]';
+            }
         }
         this.ws.send(JSON.stringify({ realtimeInput: { text } }));
     }
@@ -516,6 +520,14 @@ class Call {
         this.outputBytes = 0;
         this.resample = makeDownsampler(this.codec);
         if (this.spoke) this.muted = true;
+    }
+
+    // למנהל הקו: מי עוד בשיחה חיה במערכת הזו, וניתוק שיחה
+    others () { return [...calls.values()].filter((call) => call !== this && call.counted && call.sip === this.sip).map((call) => call.caller); }
+    drop (caller) {
+        const found = [...calls.values()].filter((call) => call !== this && call.sip === this.sip && call.caller === caller);
+        for (const call of found) call.end('מנהל הקו ניתק', true);
+        return found.length > 0;
     }
 
     // עבודת רקע, כמו כתיבת קוד או הכנת שיר: השקט של המתקשר מובן ולא מסיימים את השיחה
@@ -624,7 +636,7 @@ class Call {
             this.connectedAt = Date.now();
             const results = this.context.outbound || this.switched ? [] : [...waitingResults(this.caller), ...(this.context.waiting ?? [])];
             const text = this.switched ? this.note ?? '[הודעת מערכת: הקול שלך הוחלף. אמור במשפט קצר שמעכשיו זה הקול, והמשך את השיחה מהמקום שבו עצרתם]'
-                : this.context.outbound ? outboundOpening(this.context.outbound) : [greeting(this.context), ...results].join('\n');
+                : this.context.outbound ? outboundOpening(this.context.outbound) : [greeting(this.context), managerGreeting(this.context), ...results].filter(Boolean).join('\n');
             this.note = '';
             if (text) this.ws.send(JSON.stringify({ realtimeInput: { text } }));
             for (const item of this.later?.splice(0) ?? []) this.say(item);

@@ -5,6 +5,7 @@ import { appHandler, appsReady } from './apps.js';
 import { flowHandler, flowPath, liveInfo as sayInfo } from './flow.js';
 import { dueReminders } from './more.js';
 import { readProfile } from './profile.js';
+import { gate, isManager, loadControl } from './control.js';
 import { cleanInfo, runTool, validMail } from './tools.js';
 import { levelWav, toPhoneWav } from './audio.js';
 import { joinSystem } from './systems.js';
@@ -425,9 +426,11 @@ const router = YemotRouter({
 });
 
 router.all('/', async (call) => {
-    if (!openToAll && !allowed.has(digits(call.phone))) {
+    if (!openToAll && !allowed.has(digits(call.phone)) && !isManager(call.phone)) {
         return call.id_list_message(toMessages('המספר שלך אינו מורשה בקו זה'));
     }
+    const shut = await gate(call.phone, 'questions');
+    if (shut) return call.id_list_message(toMessages(shut));
 
     if (!GEMINI_API_KEY) {
         return call.id_list_message(toMessages('הקו מחובר אבל עדיין חסר מפתח בשרת'));
@@ -514,7 +517,9 @@ const liveRouter = YemotRouter({
     }
 });
 liveRouter.all('/', async (call) => {
-    if (!openToAll && !allowed.has(digits(call.phone))) return call.id_list_message(toMessages('המספר שלך אינו מורשה בקו זה'));
+    if (!openToAll && !allowed.has(digits(call.phone)) && !isManager(call.phone)) return call.id_list_message(toMessages('המספר שלך אינו מורשה בקו זה'));
+    const shut = await gate(call.phone, 'live');
+    if (shut) return call.id_list_message(toMessages(shut));
     const [ready, info] = await Promise.all([liveReady(), readLiveInfo()]);
     const [messages, reminders, profile] = ready ? await Promise.all([mailbox(call.phone), dueReminders(call.phone), readProfile(call.phone)]) : [[], [], null];
     const waiting = [...messages, ...reminders];
@@ -651,6 +656,7 @@ if (JOIN_CODE) app.use(`/join/${encodeURIComponent(JOIN_CODE)}`, joinRouter.asEx
 app.listen(PORT, async () => {
     console.log(`השרת פועל בפורט ${PORT}, מודלים: ${MODELS.join(', ')}`);
     await checkYemot();
+    await loadControl();
     await setupHandsFree();
     await setupLiveExtensions();
     await startLive(() => setTimeout(() => checkUnits('אחרי שיחה חיה'), 60_000));
