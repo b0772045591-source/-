@@ -1,12 +1,12 @@
 import express from 'express';
-import { liveConfigured, liveExpect, liveReady, startLive } from './live.js';
+import { checkLive, liveConfigured, liveExpect, liveReady, startLive } from './live.js';
 import { afterCall, answered, mailbox } from './calls.js';
 import { appHandler, appsReady } from './apps.js';
 import { flowHandler, flowPath, liveInfo as sayInfo } from './flow.js';
 import { dueReminders } from './more.js';
 import { readProfile } from './profile.js';
 import { cleanInfo, runTool, validMail } from './tools.js';
-import { toPhoneWav } from './audio.js';
+import { levelWav, toPhoneWav } from './audio.js';
 import { joinSystem } from './systems.js';
 import { YemotRouter } from 'yemot-router2';
 
@@ -271,7 +271,7 @@ async function downloadRecording (path) {
     for (let attempt = 1; ; attempt++) {
         const res = await fetch(await yemotUrl('DownloadFile', { path: `ivr2:${path}` }), { signal: AbortSignal.timeout(8000) });
         const file = Buffer.from(await res.arrayBuffer());
-        if (res.ok && file.subarray(0, 4).toString('latin1') === 'RIFF') return file;
+        if (res.ok && file.subarray(0, 4).toString('latin1') === 'RIFF') return levelWav(file);
         if (attempt === 3) throw new Error(`ההורדה נכשלה (${res.status}): ${file.subarray(0, 200).toString()}`);
         await new Promise((resolve) => setTimeout(resolve, 500));
     }
@@ -677,6 +677,7 @@ app.listen(PORT, async () => {
     const start = Date.now();
     const answer = (await ask([{ role: 'user', text: 'בדיקת קו. אמור במשפט אחד קצר שהקו פועל' }]))?.answer;
     console.log(answer ? `בדיקת Gemini הצליחה תוך ${Date.now() - start} אלפיות שנייה: ${answer}` : 'בדיקת Gemini נכשלה');
+    if (liveConfigured()) console.log('בדיקת השיחה החיה', await checkLive());
     if (process.env.TTS_TEST === 'yes') {
         const begin = Date.now();
         const wav = await speak('שלום, זוהי בדיקה של הקול בקו הטלפון.');

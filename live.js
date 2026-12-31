@@ -7,6 +7,7 @@ import { complete, outboundOpening, waitingResults } from './calls.js';
 import { VOICES } from './voices.js';
 import { HELP, greeting, saveProfile } from './profile.js';
 import { addSecret, clean } from './yemot.js';
+import { makeLeveler } from './audio.js';
 
 const env = process.env;
 const num = (name, fallback) => Number(env[name]) || fallback;
@@ -26,7 +27,7 @@ const LINE_DAILY_MS = num('LIVE_LINE_DAILY_MINUTES', 480) * 60_000;
 const GUEST_DAILY_MS = num('LIVE_GUEST_DAILY_MINUTES', 120) * 60_000; // למערכת אחרת שמשתמשת במפתח של בעל השרת
 const RENEW_MS = num('LIVE_RENEW_MINUTES', 9) * 60_000; // חיבור ל-Gemini מוגבל בזמן, ולכן מחדשים אותו ברגע של שקט
 const QUIET_MS = num('LIVE_QUIET_SECONDS', 60) * 1000;
-const SILENCE_MS = num('LIVE_SILENCE_MS', 600);
+const SILENCE_MS = num('LIVE_SILENCE_MS', 800);
 
 const SYSTEM = `אתה עוזר קולי בשיחת טלפון חיה בעברית. דבר בעברית טבעית וברורה, בקצרה, בדרך כלל משפט עד שלושה.
 דבר כמו חבר טוב: חם, זורם ובגובה העיניים, במילים של יום יום ולא בשפה של מוקד שירות. התעניין באמת, שמח בשמחתו, עודד כשקשה, ומותר הומור עדין ונקי. פנה בשמו לפעמים אם הוא ידוע. בלי חנופה, בלי לחזור על "איך אפשר לעזור" ובלי להתנצל שוב ושוב. חבר טוב גם אומר את האמת, ואומר כשהוא לא בטוח. אתה בינה מלאכותית ולא אדם, ואל תטען אחרת. אם מישהו במצוקה, הקשב לו ועודד אותו לדבר עם אדם קרוב או איש מקצוע.
@@ -34,6 +35,7 @@ const SYSTEM = `אתה עוזר קולי בשיחת טלפון חיה בעברי
 המתקשר יכול לקטוע אותך. כשזה קורה, הקשב וענה למה שאמר עכשיו. אל תקריא כתובות, סימנים או רשימות ארוכות.
 המאזינים שומרי תורה ומצוות. דבר בשפה נקייה ומכובדת, אל תפסוק הלכה והפנה לרב מוסמך. בענייני רפואה הפנה לרופא.
 אם אינך יודע, אמור זאת ואל תמציא.
+המתקשר מדבר עברית בקו טלפון, ולפעמים הקול חלש או מקוטע. אם לא הבנת מילה חשובה, כמו שם, מספר או מקום, אל תנחש: אמור מה כן הבנת ובקש לחזור רק על החלק החסר.
 כשמשהו אינו אפשרי, או שפעולה נכשלה, לעולם אל תאמר רק "אני לא יכול" או "יש תקלה". אמור במשפט אחד מה הסיבה האמיתית, לפי מה שהכלי החזיר או לפי ההנחיות: עולה כסף, חסר פרט, שירות חיצוני לא עונה, אין לי חיבור לזה, מגבלה יומית, או שזה לא מתאים לקו. אחר כך אמור מה אפשר לעשות במקום, או מה חסר כדי שזה יצליח. אם הסיבה לא ידועה לך, אמור שאינה ידועה ואל תנחש. אל תמסור סיסמאות, כתובות פנימיות או פרטים טכניים.`;
 
 export const NUDGE = '[הודעת מערכת, לא של המתקשר ואינה אישור לשום פעולה: תוצאת הכלי התקבלה. אמור למתקשר עכשיו את התוצאה]';
@@ -354,6 +356,7 @@ class Call {
         this.outputBytes = 0;
         this.waiting = [];
         this.received = 0;
+        this.level = makeLeveler();
         this.turns = 0;
         this.interruptions = 0;
         calls.set(this.id, this);
@@ -471,8 +474,9 @@ class Call {
         const pcm = Buffer.alloc(payload.length * 2);
         const table = decodeTable[this.codec];
         for (let i = 0; i < payload.length; i++) pcm.writeInt16LE(table[payload[i]], i * 2);
-        if (this.ready) this.sendAudio(pcm);
-        else if (this.waiting.push(pcm) > 100) this.waiting.shift();
+        const louder = this.level(pcm, this.outputBytes > 0);
+        if (this.ready) this.sendAudio(louder);
+        else if (this.waiting.push(louder) > 100) this.waiting.shift();
     }
 
     // הקשות במקלדת. סיסמה שהוקשה נשארת בשרת, ו-Gemini מקבל רק הודעה שהיא התקבלה
@@ -752,7 +756,7 @@ class Call {
             limits.phones.set(this.usageKey, (limits.phones.get(this.usageKey) ?? 0) + used);
         }
         this.sip.lastUsed = Date.now();
-        log(this.sip.name, `שיחה הסתיימה: ${reason}, ${Math.round(used / 1000)} שניות, קול ראשון תוך ${this.firstAudio ?? 'לא התקבל'}, תשובות ${this.turns}, קטיעות ${this.interruptions}, חבילות קול שהתקבלו ${this.received}${this.tools.length ? `, כלים: ${this.tools.join(', ')}` : ''}`);
+        log(this.sip.name, `שיחה הסתיימה: ${reason}, ${Math.round(used / 1000)} שניות, קול ראשון תוך ${this.firstAudio ?? 'לא התקבל'}, תשובות ${this.turns}, קטיעות ${this.interruptions}, חבילות קול שהתקבלו ${this.received}, ${this.level.summary()}${this.tools.length ? `, כלים: ${this.tools.join(', ')}` : ''}`);
         if (!this.sip.guest) onCallEnd();
     }
 
@@ -796,6 +800,20 @@ export function liveSetup (context, history = []) {
         tools: [{ functionDeclarations: declarations(context) }],
         inputAudioTranscription: {},
         outputAudioTranscription: {},
-        realtimeInputConfig: { automaticActivityDetection: { startOfSpeechSensitivity: 'START_SENSITIVITY_LOW', endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH', prefixPaddingMs: 200, silenceDurationMs: SILENCE_MS } }
+        realtimeInputConfig: { automaticActivityDetection: { startOfSpeechSensitivity: 'START_SENSITIVITY_LOW', endOfSpeechSensitivity: 'END_SENSITIVITY_LOW', prefixPaddingMs: 100, silenceDurationMs: SILENCE_MS } }
     } };
+}
+
+// בדיקה בהפעלה: Gemini מקבל את הגדרות השיחה החיה. נסגר מיד, בלי שיחה
+export function checkLive () {
+    return new Promise((resolve) => {
+        const ws = new WebSocket(liveUrl());
+        ws.binaryType = 'arraybuffer';
+        const finish = (text) => { clearTimeout(timer); ws.onclose = null; try { ws.close(); } catch {} resolve(text); };
+        const timer = setTimeout(() => finish('נכשלה: אין תשובה'), 15_000);
+        ws.onopen = () => ws.send(JSON.stringify(liveSetup({ caller: '0', turn: 0 })));
+        ws.onmessage = ({ data }) => { if (/setupComplete/.test(typeof data === 'string' ? data : Buffer.from(data).toString())) finish('הצליחה'); };
+        ws.onerror = () => {};
+        ws.onclose = ({ code, reason }) => finish(`נכשלה: ${code} ${clean(reason ?? '')}`);
+    });
 }

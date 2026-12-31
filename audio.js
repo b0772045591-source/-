@@ -126,3 +126,80 @@ export function join (parts, gapMs) {
     for (const part of parts) { out.set(part, at); at += part.length + gap; }
     return out;
 }
+
+// מחזק דיבור חלש מקו הטלפון לעוצמה אחידה, ומסיר זמזום נמוך.
+// ההגברה נקבעת רק לפי דיבור ומוגבלת לפי רעש הרקע, כדי שהרעש לא יישמע כמו דיבור
+const TARGET = 3500;
+const MAX_GAIN = 6;
+const MAX_NOISE = 200;
+export function makeLeveler () {
+    let noise = 60;
+    let level = 0;
+    let gain = 1;
+    let lastIn = 0;
+    let lastOut = 0;
+    const stats = { frames: 0, sum: 0, gain: 0 };
+    // hold: העוזר מדבר עכשיו, ולכן לא מגבירים, כדי שההד שלו לא יקטע אותו
+    const process = (pcm, hold = false) => {
+        const count = pcm.length >> 1;
+        const samples = new Float64Array(count);
+        let power = 0;
+        let peak = 1;
+        for (let i = 0; i < count; i++) {
+            const x = pcm.readInt16LE(i * 2);
+            lastOut = 0.92 * (lastOut + x - lastIn);
+            lastIn = x;
+            samples[i] = lastOut;
+            power += lastOut * lastOut;
+            peak = Math.max(peak, Math.abs(lastOut));
+        }
+        const rms = Math.sqrt(power / (count || 1));
+        if (!hold) {
+            noise = rms < noise ? noise * 0.8 + rms * 0.2 : Math.min(noise * 1.005 + 0.05, 400);
+            if (rms > Math.max(90, noise * 3)) {
+                level = !level || rms > level ? rms : level * 0.985 + rms * 0.015;
+                stats.frames++;
+                stats.sum += rms;
+                stats.gain += gain;
+            }
+        }
+        const wanted = hold || !level ? 1 : Math.max(1, Math.min(MAX_GAIN, TARGET / level, MAX_NOISE / Math.max(noise, 1)));
+        const next = Math.max(1, Math.min(wanted, 30_000 / peak));
+        const out = Buffer.alloc(count * 2);
+        for (let i = 0; i < count; i++) {
+            const value = samples[i] * (gain + (next - gain) * (i + 1) / count);
+            out.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(value))), i * 2);
+        }
+        gain = next;
+        return out;
+    };
+    process.summary = () => stats.frames ? `עוצמת דיבור ${Math.round(stats.sum / stats.frames)}, הגברה ${(stats.gain / stats.frames).toFixed(1)}` : 'לא זוהה דיבור';
+    return process;
+}
+
+// אותו חיזוק להקלטה שלמה. קובץ שאינו PCM של 16 ביט בערוץ אחד חוזר כמו שהוא
+export function levelWav (file) {
+    try {
+        let rate = 0;
+        for (let at = 12; at + 8 <= file.length;) {
+            const id = file.toString('latin1', at, at + 4);
+            const size = file.readUInt32LE(at + 4);
+            const start = at + 8;
+            if (id === 'fmt ') {
+                if (file.readUInt16LE(start) !== 1 || file.readUInt16LE(start + 2) !== 1 || file.readUInt16LE(start + 14) !== 16) return file;
+                rate = file.readUInt32LE(start + 4);
+            }
+            if (id === 'data') {
+                if (!rate) return file;
+                const out = Buffer.from(file);
+                const end = Math.min(file.length, start + size);
+                const frame = Math.round(rate / 50) * 2;
+                const level = makeLeveler();
+                for (let pos = start; pos + 1 < end; pos += frame) level(file.subarray(pos, Math.min(end, pos + frame))).copy(out, pos);
+                return out;
+            }
+            at = start + size + size % 2;
+        }
+    } catch {}
+    return file;
+}
