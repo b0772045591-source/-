@@ -29,9 +29,14 @@ const GUEST_DAILY_MS = num('LIVE_GUEST_DAILY_MINUTES', 120) * 60_000; // למע�
 const RENEW_MS = num('LIVE_RENEW_MINUTES', 9) * 60_000; // חיבור ל-Gemini מוגבל בזמן, ולכן מחדשים אותו ברגע של שקט
 const QUIET_MS = num('LIVE_QUIET_SECONDS', 60) * 1000;
 const SILENCE_MS = num('LIVE_SILENCE_MS', 800);
+// כמה שקט מסיים משפט, בזיהוי שלנו. נמדד: בלי זה אחרי "כן" קצר עברו יותר משבע שניות עד התשובה
+const END_SHORT_MS = num('LIVE_END_SHORT_MS', 500);
+const END_LONG_MS = num('LIVE_END_LONG_MS', 700);
+const BARGE_FRAMES = 11; // 220 אלפיות שנייה של דיבור רצוף קוטעות את העוזר. שיעול או טפיחה לא
+const VOCABULARY = ['כן', 'לא', 'שלוחה', 'שלוחות', 'ימות המשיח', 'סולמית', 'כוכבית', 'מנהל', 'יחידות', 'זמני היום', 'שקיעה', 'קריאת שמע', 'הדף היומי', 'תהילים', 'רמב"ם', 'פרשת השבוע', 'בני ברק', 'ירושלים', 'אלעד', 'ביתר עילית', 'מודיעין עילית', 'בית שמש', 'אשדוד', 'פתח תקווה', 'צפת', 'טבריה', 'נתיבות', 'אופקים'];
 
 const SYSTEM = `אתה עוזר קולי בשיחת טלפון חיה בעברית. דבר בעברית טבעית וברורה, בקצרה, בדרך כלל משפט עד שלושה.
-דבר כמו חבר טוב: חם, זורם ובגובה העיניים, במילים של יום יום ולא בשפה של מוקד שירות. התעניין באמת, שמח בשמחתו, עודד כשקשה, ומותר הומור עדין ונקי. פנה בשמו לפעמים אם הוא ידוע. בלי חנופה, בלי לחזור על "איך אפשר לעזור" ובלי להתנצל שוב ושוב. חבר טוב גם אומר את האמת, ואומר כשהוא לא בטוח. אתה בינה מלאכותית ולא אדם, ואל תטען אחרת. אם מישהו במצוקה, הקשב לו ועודד אותו לדבר עם אדם קרוב או איש מקצוע.
+דבר כמו חבר טוב: חם, זורם ובגובה העיניים, במילים של יום יום ולא בשפה של מוקד שירות. התעניין באמת, שמח בשמחתו, עודד כשקשה, ומותר הומור עדין ונקי. פנה בשמו לפעמים אם הוא ידוע. דבר כמו בשיחה אמיתית: ענה קודם על מה ששאלו, במשפט אחד או שניים, והוסף פרטים רק אם מבקשים. שאלה אחת בכל פעם. אל תסיים כל תשובה בשאלה או בהצעה, ואל תחזור על דברי המתקשר לפני התשובה. גוון את המילים, ואל תפתח תמיד באותה מילה. זכור מה כבר נאמר בשיחה, ואל תשאל עליו שוב. כשהמתקשר אומר רק "כן", "אהה" או "הבנתי" באמצע ההסבר, המשך. בלי חנופה, בלי לחזור על "איך אפשר לעזור" ובלי להתנצל שוב ושוב. חבר טוב גם אומר את האמת, ואומר כשהוא לא בטוח. אתה בינה מלאכותית ולא אדם, ואל תטען אחרת. אם מישהו במצוקה, הקשב לו ועודד אותו לדבר עם אדם קרוב או איש מקצוע.
 אם שואלים מי פתח, פיתח, הקים או יצר אותך: חברת הטכנולוגיה סטאר פיתחה אותך. אם שואלים על איזה מודל או טכנולוגיה אתה פועל: המודל הקולי הוא ג'מיני של גוגל. אל תמציא פרטים נוספים על החברה.
 המתקשר יכול לקטוע אותך. כשזה קורה, הקשב וענה למה שאמר עכשיו. אל תקריא כתובות, סימנים או רשימות ארוכות.
 המאזינים שומרי תורה ומצוות. דבר בשפה נקייה ומכובדת, אל תפסוק הלכה והפנה לרב מוסמך. בענייני רפואה הפנה לרופא.
@@ -78,6 +83,9 @@ function pcmToUlaw (pcm) {
 }
 const decodeTable = { 8: Int16Array.from({ length: 256 }, (_, i) => alawToPcm(i)), 0: Int16Array.from({ length: 256 }, (_, i) => ulawToPcm(i)) };
 const encoder = { 8: pcmToAlaw, 0: pcmToUlaw };
+// עוצמת הדיבור של העוזר, לפי בקשת המתקשר. הגבול העליון מתעגל כדי שלא יישמע צורם
+const gainTable = (codec, gain) => Uint8Array.from({ length: 256 }, (_, i) => encoder[codec](Math.round(Math.tanh(decodeTable[codec][i] * gain / 30_000) * 30_000)));
+const LOUDER = Object.fromEntries([8, 0].map((codec) => [codec, { loud: gainTable(codec, 2.2), quiet: gainTable(codec, 0.5) }]));
 const SILENCE = { 8: 0xd5, 0: 0xff };
 
 // מסנן ומוריד מ-24000 ל-8000 דגימות, ושומר שארית בין קטעים
@@ -476,9 +484,57 @@ class Call {
         const pcm = Buffer.alloc(payload.length * 2);
         const table = decodeTable[this.codec];
         for (let i = 0; i < payload.length; i++) pcm.writeInt16LE(table[payload[i]], i * 2);
-        const louder = this.level(pcm, this.outputBytes > 0);
-        if (this.ready) this.sendAudio(louder);
-        else if (this.waiting.push(louder) > 100) this.waiting.shift();
+        const talking = this.outputBytes > 0;
+        const louder = this.level(pcm, talking);
+        if (!this.ready) { if (this.waiting.push(louder) > 100) this.waiting.shift(); return; }
+        this.listen(louder, this.level.voiced, talking);
+    }
+
+    // מחליט מה מגיע ל-Gemini: בזמן שהעוזר מדבר רק דיבור רצוף עובר, ואחרי שהמתקשר סיים מודיעים מיד
+    listen (pcm, voiced, talking) {
+        const now = Date.now();
+        if (voiced) this.active = now;
+        if (talking && !this.barging) {
+            this.held = [...(this.held ?? []), pcm].slice(-30);
+            this.streak = voiced ? (this.streak ?? 0) + 1 : Math.max(0, (this.streak ?? 0) - 1);
+            if (this.streak < BARGE_FRAMES) return this.sendAudio(Buffer.alloc(pcm.length));
+            // דיבור אמיתי: מעבירים גם את תחילתו, כדי שלא תיחתך המילה הראשונה
+            this.barging = true;
+            this.voicedFrames = this.streak;
+            this.voiceAt = now;
+            for (const part of this.held.splice(0)) this.sendAudio(part);
+            return;
+        }
+        if (!talking && this.held?.length) {
+            const started = (this.streak ?? 0) >= 3;
+            if (started) { this.voicedFrames = this.streak; this.voiceAt = now; for (const part of this.held) this.sendAudio(part); }
+            this.held = [];
+        }
+        if (!talking) { this.barging = false; this.streak = 0; }
+        if (voiced) { this.voicedFrames = (this.voicedFrames ?? 0) + 1; this.voiceAt = now; this.closed = false; }
+        else if (!this.closed && this.voiceAt && now - this.voiceAt >= ((this.voicedFrames ?? 0) < 45 ? END_SHORT_MS : END_LONG_MS)) {
+            this.closed = true;
+            // רעש של פחות מ-60 אלפיות שנייה אינו משפט
+            if (this.voicedFrames >= 3) {
+                this.sendAudio(pcm);
+                this.ws.send(JSON.stringify({ realtimeInput: { audioStreamEnd: true } }));
+                this.askedAt = this.voiceAt;
+                this.voicedFrames = 0;
+                return;
+            }
+            this.voicedFrames = 0;
+        }
+        this.sendAudio(pcm);
+    }
+
+    // נקטע בגלל רעש, ואף אחד לא דיבר: ממשיך לבד במקום לשתוק
+    afterCut () {
+        clearTimeout(this.cut);
+        this.cut = setTimeout(() => {
+            if (this.ended || this.finishing || this.outputBytes || this.working || this.keys || Date.now() - (this.voiceAt ?? 0) < 1500) return;
+            this.tools.push('המשך');
+            this.say('[הודעת מערכת, לא של המתקשר ואינה אישור לשום פעולה: הדיבור שלך נקטע בגלל רעש, והמתקשר לא אמר דבר. המשך בטבעיות מהמקום שבו נעצרת, בלי להתחיל מחדש ובלי להזכיר את הקטיעה]');
+        }, 3500);
     }
 
     // הקשות במקלדת. סיסמה שהוקשה נשארת בשרת, ו-Gemini מקבל רק הודעה שהיא התקבלה
@@ -658,12 +714,15 @@ class Call {
             this.outputBytes = 0;
             this.resample = makeDownsampler(this.codec);
             this.interruptions++;
+            this.afterCut();
         }
+        if (content.inputTranscription?.text?.trim() || content.modelTurn) clearTimeout(this.cut);
         for (const part of content.modelTurn?.parts ?? []) {
             if (!part.inlineData?.data) continue;
             this.spoke = true;
             if (this.muted) continue;
             this.firstAudio ??= Date.now() - this.startedAt;
+            if (this.askedAt) { const took = Date.now() - this.askedAt; if (took < 20_000) (this.delays ??= []).push(took); this.askedAt = null; }
             const audio = this.resample(Buffer.from(part.inlineData.data, 'base64'));
             this.output.push(audio);
             this.outputBytes += audio.length;
@@ -732,6 +791,8 @@ class Call {
                 this.flush = false;
                 if (this.lastWords && !this.lastPause) this.lastPause = setTimeout(() => this.end('העוזר סיים', true), 400);
             }
+            const loud = LOUDER[this.codec][this.context.profile?.volume];
+            if (loud) for (let i = 12; i < 172; i++) packet[i] = loud[packet[i]];
             this.rtp.send(packet, this.remote.port, this.remote.address);
         }
         if (now - (this.checked ?? 0) > 250) { this.checked = now; this.renewIfDue(); }
@@ -750,7 +811,7 @@ class Call {
     end (reason, sendBye) {
         if (this.ended) return;
         this.ended = true;
-        for (const timer of [this.resend, this.limit, this.warn, this.keysDone, this.nudge, this.finishBy, this.lastPause]) clearTimeout(timer);
+        for (const timer of [this.resend, this.limit, this.warn, this.keysDone, this.nudge, this.finishBy, this.lastPause, this.cut]) clearTimeout(timer);
         // מתקשר חוזר יקבל פתיחה קצרה
         if (this.context.own && !this.context.outbound && this.turns > 1 && !this.context.profile?.seen) saveProfile(this.caller, { seen: '1' }).catch(() => {});
         this.context.admin = this.context.typedPassword = null;
@@ -770,7 +831,7 @@ class Call {
         }
         if (this.counted && this.context.own && !this.context.outbound) callEnded(this.caller, used / 1000);
         this.sip.lastUsed = Date.now();
-        log(this.sip.name, `שיחה הסתיימה: ${reason}, ${Math.round(used / 1000)} שניות, קול ראשון תוך ${this.firstAudio ?? 'לא התקבל'}, תשובות ${this.turns}, קטיעות ${this.interruptions}, חבילות קול שהתקבלו ${this.received}, ${this.level.summary()}${this.tools.length ? `, כלים: ${this.tools.join(', ')}` : ''}`);
+        log(this.sip.name, `שיחה הסתיימה: ${reason}, ${Math.round(used / 1000)} שניות, קול ראשון תוך ${this.firstAudio ?? 'לא התקבל'}, תשובות ${this.turns}, קטיעות ${this.interruptions}${this.delays?.length ? `, זמן תגובה חציוני ${this.delays.sort((a, b) => a - b)[this.delays.length >> 1]}` : ''}, חבילות קול שהתקבלו ${this.received}, ${this.level.summary()}${this.tools.length ? `, כלים: ${this.tools.join(', ')}` : ''}`);
         if (!this.sip.guest) onCallEnd();
     }
 
@@ -812,7 +873,7 @@ export function liveSetup (context, history = []) {
         generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: context.voice && VOICES[context.voice] ? context.voice : VOICE } } } },
         systemInstruction: { parts: [{ text: `${SYSTEM}\n${toolGuide(context)}${past}` }] },
         tools: [{ functionDeclarations: declarations(context) }],
-        inputAudioTranscription: {},
+        inputAudioTranscription: { customVocabulary: VOCABULARY },
         outputAudioTranscription: {},
         realtimeInputConfig: { automaticActivityDetection: { startOfSpeechSensitivity: 'START_SENSITIVITY_LOW', endOfSpeechSensitivity: 'END_SENSITIVITY_LOW', prefixPaddingMs: 100, silenceDurationMs: SILENCE_MS } }
     } };

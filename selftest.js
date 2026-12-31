@@ -116,14 +116,7 @@ export async function talkTest () {
     const lines = ['כן.', 'מה השעה עכשיו?', 'אני רוצה לשאול משהו, איזה יום היום?', 'ספר לי בדיחה קצרה ונקייה.'];
     const clips = await readAloud(lines.map((text) => ({ voice: 'Puck', text })), 'דבר בקצב רגיל.');
     const setupWith = (change) => { const base = liveSetup({ caller: '0', own: true, profile: {}, turn: 0 }); change(base.setup); return base; };
-    const variants = {
-        'עכשיו': [(s) => s, 0],
-        'סיום מוקדם': [(s) => s, 500],
-        'רגש': [(s) => { s.generationConfig.enableAffectiveDialog = true; }, 500],
-        'מילון': [(s) => { s.inputAudioTranscription = { customVocabulary: ['שלוחה', 'ימות המשיח', 'בני ברק'] }; }, 500],
-        'מילון ביטויים': [(s) => { s.inputAudioTranscription = { adaptationPhrases: ['שלוחה', 'ימות המשיח'] }; }, 500],
-        'שקט 600': [(s) => { s.realtimeInputConfig.automaticActivityDetection.silenceDurationMs = 600; }, 0]
-    };
+    const variants = { 'אחרי השדרוג': [(s) => s, 500], 'שוב': [(s) => s, 500] };
     const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     for (const [name, [change, early]] of Object.entries(variants)) {
         await new Promise((resolve) => {

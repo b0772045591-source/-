@@ -154,6 +154,8 @@ export function makeLeveler () {
             peak = Math.max(peak, Math.abs(lastOut));
         }
         const rms = Math.sqrt(power / (count || 1));
+        // האם יש דיבור במקטע הזה. כשהעוזר מדבר נדרש קול חזק יותר, כדי שהד ורעש לא ייחשבו
+        process.voiced = hold ? rms > Math.max(260, noise * 5, level * 0.22) : rms > Math.max(100, noise * 3, level * 0.06);
         if (!hold) {
             noise = rms < noise ? noise * 0.8 + rms * 0.2 : Math.min(noise * 1.005 + 0.05, 400);
             if (rms > Math.max(90, noise * 3)) {
