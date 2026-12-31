@@ -111,4 +111,4 @@ export const communityDeclarations = (fn, param, context) => [
     fn('tehillim_group', 'חלוקת ספר תהילים בין אנשים לפי קוד: פתיחת קבוצה, קבלת פרקים, סימון שנאמרו ומצב', { action: param('create, take, done או status'), code: param('קוד הקבוצה, 4 עד 8 ספרות'), name: param('שם או מטרה, בפתיחה'), count: param('כמה פרקים לקחת', 'NUMBER') }, ['action', 'code']),
     ...(context.own && isManager(context.caller) ? [fn('manager_board', 'אישור מודעות שמתקשרים כתבו, והסרת מודעות', { action: param('waiting, approve, reject, published או remove'), number: param('המספר ברשימה', 'NUMBER') }, ['action'])] : [])
 ];
-export const communityGuide = () => 'יש לוח מודעות וחלוקת תהילים. לפני פרסום מודעה: חזור על הנוסח, שאל אם להקריא לכולם את מספר הטלפון שלו, והסבר שמנהל צריך לאשר. סרב למודעה פוגעת, לא צנועה, מטעה או על אדם פרטי.';
+export const communityGuide = () => 'יש לוח מודעות וחלוקת תהילים. כששואלים אם יש טרמפ, גמ"ח, דירה, עבודה או אבידה, הפעל קודם notice_board עם read ובדוק בלוח. אם אין, אמור זאת והצע לפרסם. לפני פרסום מודעה: חזור על הנוסח, שאל אם להקריא לכולם את מספר הטלפון שלו, והסבר שמנהל צריך לאשר. סרב למודעה פוגעת, לא צנועה, מטעה או על אדם פרטי.';
