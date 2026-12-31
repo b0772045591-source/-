@@ -109,3 +109,66 @@ export async function moreTest () {
     const { dueReminders } = await import('./more.js');
     console.log('בדיקת כלי: תזכורות שהגיעו', (await dueReminders(context.caller)).join(' '), (await dueReminders(context.caller)).length);
 }
+
+// TOOLS_TEST=talk: משווה הגדרות שיחה על דיבור אמיתי בעברית, ומודד כמה זמן עובר מסוף הדיבור עד התשובה
+export async function talkTest () {
+    const { readAloud } = await import('./gemini.js');
+    const lines = ['כן.', 'מה השעה עכשיו?', 'אני רוצה לשאול משהו, איזה יום היום?', 'ספר לי בדיחה קצרה ונקייה.'];
+    const clips = await readAloud(lines.map((text) => ({ voice: 'Puck', text })), 'דבר בקצב רגיל.');
+    const setupWith = (change) => { const base = liveSetup({ caller: '0', own: true, profile: {}, turn: 0 }); change(base.setup); return base; };
+    const variants = {
+        'עכשיו': [(s) => s, 0],
+        'סיום מוקדם': [(s) => s, 500],
+        'רגש': [(s) => { s.generationConfig.enableAffectiveDialog = true; }, 500],
+        'מילון': [(s) => { s.inputAudioTranscription = { customVocabulary: ['שלוחה', 'ימות המשיח', 'בני ברק'] }; }, 500],
+        'מילון ביטויים': [(s) => { s.inputAudioTranscription = { adaptationPhrases: ['שלוחה', 'ימות המשיח'] }; }, 500],
+        'שקט 600': [(s) => { s.realtimeInputConfig.automaticActivityDetection.silenceDurationMs = 600; }, 0]
+    };
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    for (const [name, [change, early]] of Object.entries(variants)) {
+        await new Promise((resolve) => {
+            const ws = new WebSocket(liveUrl());
+            ws.binaryType = 'arraybuffer';
+            let ended = 0;
+            let first = 0;
+            let heard = '';
+            let said = '';
+            let busy = false;
+            const times = [];
+            const timer = setTimeout(() => { console.log('בדיקת דיבור, נעצר:', name); ws.close(); }, 90_000);
+            const send = (data) => ws.readyState === 1 && ws.send(JSON.stringify(data));
+            ws.onclose = ({ code, reason }) => { clearTimeout(timer); console.log('בדיקת דיבור:', name, code === 1000 || code === 1005 ? '' : `${code} ${String(reason).slice(0, 160)}`, times.join(' | ')); resolve(); };
+            ws.onerror = () => {};
+            ws.onopen = () => send(setupWith(change));
+            ws.onmessage = ({ data }) => {
+                const message = JSON.parse(typeof data === 'string' ? data : Buffer.from(data).toString());
+                if (message.setupComplete) return void run();
+                for (const { id, name: tool } of message.toolCall?.functionCalls ?? []) send({ toolResponse: { functionResponses: [{ id, name: tool, response: { result: { time: '20:30', weekday: 'יום חמישי' } } }] } });
+                const content = message.serverContent;
+                heard += content?.inputTranscription?.text ?? '';
+                said += content?.outputTranscription?.text ?? '';
+                if (content?.modelTurn?.parts?.some((part) => part.inlineData) && ended && !first) first = Date.now();
+                if (content?.turnComplete && first) busy = false;
+            };
+            const run = async () => {
+                for (const [index, clip] of clips.entries()) {
+                    ended = first = 0; heard = said = ''; busy = true;
+                    const pcm = Buffer.from(clip.buffer, clip.byteOffset, clip.length * 2);
+                    let next = Date.now();
+                    const frame = async (chunk) => { send({ realtimeInput: { audio: { data: chunk.toString('base64'), mimeType: 'audio/pcm;rate=8000' } } }); next += 20; await pause(Math.max(0, next - Date.now())); };
+                    for (let at = 0; at < pcm.length; at += 320) await frame(pcm.subarray(at, at + 320));
+                    ended = Date.now();
+                    let sent = false;
+                    while (busy && Date.now() - ended < 14_000) {
+                        if (early && !sent && Date.now() - ended >= early) { sent = true; send({ realtimeInput: { audioStreamEnd: true } }); }
+                        await frame(Buffer.alloc(320));
+                    }
+                    times.push(`${first ? first - ended : 'אין תשובה'} "${heard.trim().slice(0, 40)}" -> "${said.trim().slice(0, 60)}"`);
+                    for (let i = 0; i < 25; i++) await frame(Buffer.alloc(320));
+                    void index;
+                }
+                ws.close();
+            };
+        });
+    }
+}

@@ -669,6 +669,7 @@ app.listen(PORT, async () => {
         console.log(`סריקת עלויות: ${seen} שלוחות`);
         for (const item of found) console.log('עלות אפשרית:', item.text);
     }
+    if (process.env.TOOLS_TEST === 'talk') await (await import('./selftest.js')).talkTest().catch((error) => console.log('בדיקת דיבור נכשלה:', error.message));
     if (process.env.TOOLS_TEST === 'code') {
         const { codeTest } = await import('./selftest.js');
         await codeTest();
