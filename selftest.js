@@ -14,8 +14,7 @@ export async function selfTest () {
     ];
     if (asManager) {
         context.caller = (process.env.ADMIN_PHONES || '').split(',')[0].trim();
-        lines.splice(0, lines.length, 'מה אני יכול לעשות כמנהל?', 'תסגור את הקו לבד בכל שבת, לפי בני ברק', 'לא, עזוב', 'תסגור את הקו מחר מאחת עד ארבע', 'לא', 'ביום שישי שיהיה פתוח רק משמונה עד שתים עשרה', 'לא', 'תשים קוד כניסה 2468', 'לא',
-            'שלא ידברו פה על פוליטיקה', 'לא', 'תשמור את ההגדרות של עכשיו בתור מצב יום', 'לא', 'כמה אנשים התקשרו היום ומי דיבר הכי הרבה?', 'יש לי הודעות?', 'אני רוצה להגדיר שלוחה במערכת שלי בלי סיסמה');
+        lines.splice(0, lines.length, 'ביום שישי שיהיה פתוח רק משמונה עד שתים עשרה', 'לא', 'ביום שני ושלישי תסגור לגמרי', 'לא', 'מחר תסגור את השיחה החיה מאחת עד ארבע אחר הצהריים', 'לא', 'שלא ידברו פה על פוליטיקה', 'לא', 'מי שינה פה הגדרות?');
     }
     const ws = new WebSocket(liveUrl());
     ws.binaryType = 'arraybuffer';
@@ -43,6 +42,7 @@ export async function selfTest () {
                 for (const { id, name, args } of message.toolCall.functionCalls) {
                     // בבדיקת מנהל שום שינוי לא נשמר
                     const response = asManager && /confirm|save|leave|clear/.test(name) ? { error: 'בדיקה בלבד' } : await runTool(name, args, context);
+                    if (asManager) console.log('בדיקה, סיכום:', String(response.result?.summary ?? '').replace(/\d{7,}/g, '***'));
                     console.log('בדיקה, כלי:', name, JSON.stringify(args).slice(0, 400), '=>', JSON.stringify(response.error ?? (name === 'web_search' ? response.result.results.map((item) => `${item.site}: ${item.text.slice(0, 120)}`) : 'תקין')));
                     functionResponses.push({ id, name, response });
                 }
