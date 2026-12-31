@@ -6,7 +6,7 @@ import { flowHandler, flowPath, liveInfo as sayInfo } from './flow.js';
 import { dueDates } from './personal.js';
 import { dueReminders } from './more.js';
 import { readProfile } from './profile.js';
-import { entryAllowed, gate, isManager, loadControl, takeTell } from './control.js';
+import { managerEntry, entryAllowed, gate, isManager, loadControl, takeTell } from './control.js';
 import { cleanInfo, runTool, validMail } from './tools.js';
 import { levelWav, toPhoneWav } from './audio.js';
 import { joinSystem } from './systems.js';
@@ -523,11 +523,12 @@ liveRouter.all('/', async (call) => {
     const shut = await gate(call.phone, 'live', call.callId);
     if (shut) return call.id_list_message(toMessages(shut));
     if (!await entryAllowed(call, toMessages)) return call.id_list_message(toMessages('קוד הכניסה שגוי. להתראות'));
+    const managerOk = await managerEntry(call, toMessages);
     const [ready, info] = await Promise.all([liveReady(), readLiveInfo()]);
     const [messages, reminders, dates, profile] = ready ? await Promise.all([mailbox(call.phone), dueReminders(call.phone), dueDates(call.phone), readProfile(call.phone)]) : [[], [], [], null];
     if (!ready) return call.id_list_message(toMessages('השיחה החיה אינה זמינה כרגע. נסו שוב בעוד דקה'));
     const waiting = [...await takeTell(call.phone), ...messages, ...reminders, ...dates];
-    liveExpect(call.phone, { info, mail: validMail(MAIL_WEBHOOK) ? MAIL_WEBHOOK : '', own: true, yemotCallId: call.callId, waiting, profile: profile ?? {} });
+    liveExpect(call.phone, { info, mail: validMail(MAIL_WEBHOOK) ? MAIL_WEBHOOK : '', own: true, managerOk, yemotCallId: call.callId, waiting, profile: profile ?? {} });
     return call.go_to_folder(`/${LIVE_EXT}/1`);
 });
 

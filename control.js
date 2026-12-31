@@ -91,13 +91,15 @@ export async function loadControl () {
 }
 
 /* ---------- נתוני שימוש: כמה התקשרו, מתי וכמה זמן. בלי תוכן השיחות ---------- */
-let stats = { days: {}, last: [], votes: {} };
+let stats = { days: {}, last: [], votes: {}, keys: false };
+// נרשם כשהקשה הגיעה לראשונה בשיחה חיה. עד אז מנהל מקיש את הקוד לפני השיחה
+export function keysProved () { if (!stats.keys) { stats.keys = true; saveStats(); } }
 let statsTimer = null;
 let statsReady = false;
 async function loadStats () {
     try {
         const raw = JSON.parse(await own.read(STATS) || '{}');
-        if (raw.days && Array.isArray(raw.last)) { stats = { days: raw.days, last: raw.last, votes: raw.votes ?? {} }; recent = [...raw.last, ...recent].slice(-200); }
+        if (raw.days && Array.isArray(raw.last)) { stats = { days: raw.days, last: raw.last, votes: raw.votes ?? {}, keys: stats.keys || Boolean(raw.keys) }; recent = [...raw.last, ...recent].slice(-200); }
         statsReady = true;
     } catch (error) { console.error('[ניהול] קריאת הנתונים נכשלה:', clean(error.message)); }
 }
@@ -108,7 +110,7 @@ function saveStats () {
         statsTimer = null;
         const old = clock(Date.now() - 40 * 86_400_000).slice(0, 10);
         for (const day of Object.keys(stats.days)) if (day < old) delete stats.days[day];
-        try { await own.command('UploadTextFile', { what: STATS, contents: JSON.stringify({ days: stats.days, last: recent.slice(-60), votes: stats.votes }) }); } catch (error) { console.error('[ניהול] שמירת הנתונים נכשלה:', clean(error.message)); }
+        try { await own.command('UploadTextFile', { what: STATS, contents: JSON.stringify({ days: stats.days, last: recent.slice(-60), votes: stats.votes, keys: stats.keys }) }); } catch (error) { console.error('[ניהול] שמירת הנתונים נכשלה:', clean(error.message)); }
     }, 4000);
     statsTimer.unref?.();
 }
@@ -201,6 +203,21 @@ export async function entryAllowed (call, toMessages) {
         if (badCodes.size > 2000) badCodes.clear();
         badCodes.set(phone, [...(badCodes.get(phone) ?? []), Date.now()]);
         if (i - wrongTimes.length >= 2) return false;
+    }
+    return false;
+}
+
+// קוד ניהול לפני השיחה החיה, בהקשה רגילה של ימות. אפשר לדלג בסולמית או בהמתנה
+export async function managerEntry (call, toMessages) {
+    await loadControl();
+    if (!CODE || !isManager(call.phone) || stats.keys) return false;
+    wrong = wrong.filter((time) => Date.now() - time < 3_600_000);
+    for (let i = 0; i < 3 && wrong.length < 5; i++) {
+        const typed = await call.read(toMessages(i ? 'הקוד שגוי. נסו שוב, או הקישו סולמית לשיחה רגילה' : 'למנהל. לפעולות ניהול הקישו את קוד הניהול וסולמית. לשיחה רגילה הקישו סולמית'), 'tap', { min_digits: 1, max_digits: Math.max(CODE.length, 12), sec_wait: 6, typing_playback_mode: 'No', allow_empty: true, empty_val: 'None', block_asterisk_key: true });
+        const keys = String(typed ?? '').replace(/\D/g, '');
+        if (!keys) return false;
+        if (keys === CODE) return true;
+        wrong.push(Date.now());
     }
     return false;
 }

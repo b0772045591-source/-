@@ -7,8 +7,8 @@ import { complete, outboundOpening, waitingResults } from './calls.js';
 import { VOICES } from './voices.js';
 import { HELP, greeting, saveProfile } from './profile.js';
 import { addSecret, clean } from './yemot.js';
-import { makeLeveler } from './audio.js';
-import { callEnded, callLimit, codeTyped, dailyMs, lineVoice, managerGreeting } from './control.js';
+import { makeKeyDetector, makeLeveler } from './audio.js';
+import { keysProved, callEnded, callLimit, codeTyped, dailyMs, lineVoice, managerGreeting } from './control.js';
 
 const env = process.env;
 const num = (name, fallback) => Number(env[name]) || fallback;
@@ -274,6 +274,12 @@ export class Phone {
             this.reply(message, 200, 'OK', from);
             return call?.cancel();
         }
+        if (message.method === 'INFO') {
+            this.reply(message, call ? 200 : 481, call ? 'OK' : 'Call/Transaction Does Not Exist', from, call ? { tag: call.tag } : {});
+            const signal = /^\s*Signal\s*=\s*([0-9*#]+)/im.exec(message.body ?? '')?.[1] ?? /^\s*([0-9*#])\s*$/.exec(message.body ?? '')?.[1];
+            if (call && signal) call.press({ 10: '*', 11: '#' }[signal] ?? signal[0], 'info');
+            return;
+        }
         if (message.method === 'BYE') {
             this.reply(message, 200, 'OK', from);
             return call?.end('המתקשר ניתק', false);
@@ -366,6 +372,8 @@ class Call {
         this.waiting = [];
         this.received = 0;
         this.level = makeLeveler();
+        this.tones = makeKeyDetector();
+        this.pressed = { event: 0, info: 0, tone: 0 };
         this.turns = 0;
         this.interruptions = 0;
         calls.set(this.id, this);
@@ -438,7 +446,7 @@ class Call {
         const body = ['v=0', `o=- ${this.startedAt} ${this.startedAt} IN IP4 ${this.sip.publicIp}`, 's=-', `c=IN IP4 ${this.sip.publicIp}`, 't=0 0',
             `m=audio ${this.mediaPort} RTP/AVP ${this.codec}${this.events ? ` ${this.events}` : ''}`, `a=rtpmap:${this.codec} ${name}/8000`,
             ...(this.events ? [`a=rtpmap:${this.events} telephone-event/8000`, `a=fmtp:${this.events} 0-15`] : []), 'a=ptime:20', 'a=sendrecv', ''].join('\r\n');
-        const options = { tag: this.tag, extra: [`Contact: ${this.sip.contact()}`, 'Allow: INVITE, ACK, CANCEL, BYE, OPTIONS', 'Content-Type: application/sdp'], body };
+        const options = { tag: this.tag, extra: [`Contact: ${this.sip.contact()}`, 'Allow: INVITE, ACK, CANCEL, BYE, OPTIONS, INFO', 'Content-Type: application/sdp'], body };
         this.sip.reply(this.request, 200, 'OK', this.from, options);
         this.acked = false;
         clearTimeout(this.resend);
@@ -485,7 +493,10 @@ class Call {
         const table = decodeTable[this.codec];
         for (let i = 0; i < payload.length; i++) pcm.writeInt16LE(table[payload[i]], i * 2);
         const talking = this.outputBytes > 0;
-        const louder = this.level(pcm, talking);
+        const { digit, tone } = this.keyWay === 'event' || this.keyWay === 'info' ? {} : this.tones(pcm);
+        if (digit) this.press(digit, 'tone');
+        // צליל של מקש אינו נשלח לגוגל, כי אפשר לפענח ממנו סיסמה
+        const louder = this.level(tone ? Buffer.alloc(pcm.length) : pcm, talking);
         if (!this.ready) { if (this.waiting.push(louder) > 100) this.waiting.shift(); return; }
         this.listen(louder, this.level.voiced, talking);
     }
@@ -544,7 +555,16 @@ class Call {
         if (stamp === this.lastKey || event > 11) return;
         this.lastKey = stamp;
         this.lastHeard = Date.now();
-        const digit = '0123456789*#'[event];
+        this.press('0123456789*#'[event], 'event');
+    }
+
+    // הקשה אחת. אותה הקשה עשויה להגיע בשתי דרכים, ולכן הדרך הראשונה שהוכחה היא הקובעת
+    press (digit, way) {
+        if (!digit || this.ended) return;
+        if (this.keyWay && this.keyWay !== way && way === 'tone') return;
+        this.keyWay = way;
+        this.pressed[way]++;
+        keysProved();
         this.active = Date.now();
         clearTimeout(this.keysDone);
         // כוכבית לבדה עוצרת את הדיבור מיד
@@ -831,7 +851,7 @@ class Call {
         }
         if (this.counted && this.context.own && !this.context.outbound) callEnded(this.caller, used / 1000);
         this.sip.lastUsed = Date.now();
-        log(this.sip.name, `שיחה הסתיימה: ${reason}, ${Math.round(used / 1000)} שניות, קול ראשון תוך ${this.firstAudio ?? 'לא התקבל'}, תשובות ${this.turns}, קטיעות ${this.interruptions}${this.delays?.length ? `, זמן תגובה חציוני ${this.delays.sort((a, b) => a - b)[this.delays.length >> 1]}` : ''}, חבילות קול שהתקבלו ${this.received}, ${this.level.summary()}${this.tools.length ? `, כלים: ${this.tools.join(', ')}` : ''}`);
+        log(this.sip.name, `שיחה הסתיימה: ${reason}, ${Math.round(used / 1000)} שניות, קול ראשון תוך ${this.firstAudio ?? 'לא התקבל'}, תשובות ${this.turns}, קטיעות ${this.interruptions}${this.delays?.length ? `, זמן תגובה חציוני ${this.delays.sort((a, b) => a - b)[this.delays.length >> 1]}` : ''}, חבילות קול שהתקבלו ${this.received}, ${this.level.summary()}, מקשים ${this.keyWay ? `${this.pressed[this.keyWay]} (${this.keyWay})` : `לא התקבלו${this.events ? '' : ', הקו לא הציע ערוץ מקשים'}`}${this.tools.length ? `, כלים: ${this.tools.join(', ')}` : ''}`);
         if (!this.sip.guest) onCallEnd();
     }
 

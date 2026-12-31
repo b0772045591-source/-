@@ -205,3 +205,40 @@ export function levelWav (file) {
     } catch {}
     return file;
 }
+
+// זיהוי צלילי מקשים מתוך הקול עצמו, למקרה שהקו אינו מעביר אותם בנפרד.
+// מחזיר { digit, tone }: digit פעם אחת לכל הקשה, ו-tone כשיש במקטע צליל של מקש
+const LOW = [697, 770, 852, 941];
+const HIGH = [1209, 1336, 1477];
+const PAD = ['123', '456', '789', '*0#'];
+const power = (samples, frequency) => {
+    const k = 2 * Math.cos(2 * Math.PI * frequency / RATE);
+    let a = 0;
+    let b = 0;
+    for (const x of samples) { const next = x + k * a - b; b = a; a = next; }
+    return (a * a + b * b - k * a * b) * 2 / samples.length;
+};
+export function makeKeyDetector () {
+    let last = null;
+    let run = 0;
+    let gap = 5;
+    let sent = false;
+    return (pcm) => {
+        const samples = Float64Array.from({ length: pcm.length >> 1 }, (_, i) => pcm.readInt16LE(i * 2));
+        const total = samples.reduce((sum, x) => sum + x * x, 0);
+        let digit = null;
+        if (total / (samples.length || 1) > 150 ** 2) {
+            const low = LOW.map((f) => power(samples, f));
+            const high = HIGH.map((f) => power(samples, f));
+            const [i, j] = [low.indexOf(Math.max(...low)), high.indexOf(Math.max(...high))];
+            const twist = low[i] / high[j];
+            const clean = low.every((x, n) => n === i || x < low[i] * 0.16) && high.every((x, n) => n === j || x < high[j] * 0.16);
+            if ((low[i] + high[j]) / total > 0.72 && twist > 0.1 && twist < 10 && clean) digit = PAD[i][j];
+        }
+        if (digit && digit === last) run++; else if (digit) { last = digit; run = 1; sent = false; }
+        if (digit) gap = 0; else if (++gap >= 2) { last = null; run = 0; sent = false; }
+        const ready = Boolean(digit) && run >= 2 && !sent;
+        if (ready) sent = true;
+        return { digit: ready ? digit : null, tone: Boolean(digit) };
+    };
+}
