@@ -14,7 +14,7 @@ export async function selfTest () {
     ];
     if (asManager) {
         context.caller = (process.env.ADMIN_PHONES || '').split(',')[0].trim();
-        lines.splice(0, lines.length, 'מחר תסגור את השיחה החיה מאחת עד ארבע אחר הצהריים', 'לא', 'שהקו יהיה פתוח כל יום משבע וחצי בבוקר עד עשר ורבע בלילה', 'לא', 'תסגור לבד בשבת לפי ירושלים', 'לא', 'ביום חמישי תפתח רק מארבע עד שש בערב', 'לא');
+        lines.splice(0, lines.length, 'אם שואלים מתי השיעור תענה ביום שלישי בשמונה בערב', 'לא', 'תעשה סקר למתקשרים, מתי נוח להם, בוקר או ערב, עד מחר בעשר בבוקר', 'לא', 'תגיד לכל מי שהתקשר החודש שיש שיעור חדש', 'לא', 'שכל אחד יוכל להתקשר רק חמש פעמים ביום', 'לא', 'תבדוק שהקו תקין', 'מי המנהלים?', 'תוריד לאחד המנהלים את האפשרות לחסום אנשים', 'תענה למתקשרים קצר');
     }
     const ws = new WebSocket(liveUrl());
     ws.binaryType = 'arraybuffer';
@@ -41,7 +41,7 @@ export async function selfTest () {
                 const functionResponses = [];
                 for (const { id, name, args } of message.toolCall.functionCalls) {
                     // בבדיקת מנהל שום שינוי לא נשמר
-                    const response = asManager && /confirm|save|leave|clear/.test(name) ? { error: context.turn <= (context.managerPending?.turn ?? -1) ? 'השינוי לא בוצע, כי המנהל עוד לא אישר. אל תאמר שבוצע. הקרא לו את הסיכום, שאל אם לבצע וחכה לתשובה' : 'בדיקה בלבד, לא בוצע' } : await runTool(name, args, context);
+                    const response = asManager && /confirm|save|leave|clear|draw|tasks/.test(name) ? { error: context.turn <= (context.managerPending?.turn ?? -1) ? 'השינוי לא בוצע, כי המנהל עוד לא אישר. אל תאמר שבוצע. הקרא לו את הסיכום, שאל אם לבצע וחכה לתשובה' : 'בדיקה בלבד, לא בוצע' } : await runTool(name, args, context);
                     if (asManager) console.log('בדיקה, סיכום:', String(response.result?.summary ?? '').replace(/\d{7,}/g, '***'));
                     console.log('בדיקה, כלי:', name, JSON.stringify(args).slice(0, 400), '=>', JSON.stringify(response.error ?? (name === 'web_search' ? response.result.results.map((item) => `${item.site}: ${item.text.slice(0, 120)}`) : 'תקין')));
                     functionResponses.push({ id, name, response });
