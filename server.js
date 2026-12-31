@@ -45,7 +45,7 @@ function overLimit (call) {
     return null;
 }
 
-const NOTICE = openToAll ? 'שלום. כאן עוזר בינה מלאכותית. השאלות מוקלטות ונשלחות לגוגל. אין למסור פרטים אישיים' : 'שלום';
+const NOTICE = openToAll ? 'שלום. אני העוזר האישי שלך באמצעות הבינה המלאכותית. השאלות מוקלטות ונשלחות לגוגל. אין למסור פרטים אישיים' : 'שלום. אני העוזר האישי שלך באמצעות הבינה המלאכותית';
 
 const missing = [!LINE_SECRET && 'LINE_SECRET', !openToAll && !allowed.size && 'ALLOWED_PHONES'].filter(Boolean);
 if (missing.length) {
@@ -349,7 +349,7 @@ async function handsFreeTurn (call) {
     // תופסים את התיקייה מיד, לפני כל המתנה, כדי ששיחה מקבילה לא תקבל אותה
     if (!state) handsFreeCalls.set(call.callId, { history: [], misses: 0, spoken: null, known: [], time: Date.now(), folder });
     let history = [];
-    let next = { prompt: toMessages(`${NOTICE}. במה אפשר לעזור`), path: null };
+    let next = { prompt: toMessages(`${NOTICE}. במה אוכל לעזור`), path: null };
     let misses = 0;
     let removed = null;
 
