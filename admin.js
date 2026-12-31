@@ -1,6 +1,6 @@
 // הגדרת שלוחות בימות המשיח בשיחה: המתקשר נכנס עם מספר מערכת וסיסמה, ומאשר כל שינוי
 import { SetupError, YemotClient } from './yemot.js';
-import { requireApi } from './control.js';
+import { recordAction, requireApi } from './control.js';
 import { COMMON, DETAILS, PAID, TYPES } from './extensions.js';
 
 // בלי PAID_CALLS=yes לא מגדירים שלוחות שצורכות יחידות
@@ -207,6 +207,8 @@ async function save (args, context) {
         }
         await client.command('UploadTextFile', { what, contents: change.body });
     }
+    const line = String(process.env.YEMOT_TOKEN ?? '').split(':')[0].replace(/\D/g, '');
+    recordAction(context, `הגדרת ${label(change.folder)}${change.wanted.title ? ` בשם ${change.wanted.title}` : ''}${client.raw.startsWith(`${line}:`) ? ' בקו הזה' : ' במערכת אחרת'}`);
     return { saved: true, extension: label(change.folder), next: 'אמור שהשלוחה נשמרה, ושאל אם להגדיר עוד שלוחה' };
 }
 
