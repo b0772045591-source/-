@@ -1,5 +1,7 @@
 import { moreDeclarations, moreGuide, moreHandlers, useMoreKit } from './more.js';
 import { manageDeclarations, manageHandlers } from './manage.js';
+import { communityDeclarations, communityGuide, communityHandlers } from './community.js';
+import { personalDeclarations, personalGuide, personalHandlers } from './personal.js';
 import { plusDeclarations, plusGuide, plusHandlers, usePlusKit } from './plus.js';
 import { profileDeclarations, profileGuide, profileHandlers } from './profile.js';
 import { adminDeclarations, adminGuide, adminHandlers } from './admin.js';
@@ -237,7 +239,7 @@ export function declarations (context) {
     list.push(fn('web_search', 'חיפוש באינטרנט: חדשות, מחירים, טלפונים ושעות של עסקים ומוסדות, וכל מידע עדכני או שאינך בטוח בו', { query: param('מה לחפש, כשאלה מלאה וברורה בעברית, כולל מקום או תאריך אם נאמרו'), news: param('true רק כשמבקשים חדשות מהימים האחרונים', 'BOOLEAN') }, ['query']));
     if (context.mail) list.push(fn('leave_message', 'שולח למייל של בעל הקו הודעה שהמתקשר השאיר. להפעיל רק אחרי שהמתקשר אישר את הנוסח', { name: param('שם המתקשר'), phone: param('מספר לחזרה, אם מסר'), message: param('תוכן ההודעה, מלא ומדויק') }, ['message']));
     list.push(fn('set_voice', 'מחליף את הקול של העוזר בשיחה', { voice: param('שם הקול באנגלית מתוך רשימת הקולות') }, ['voice']));
-    const all = [...controlDeclarations(fn, param, context), ...list, ...profileDeclarations(fn, param), ...moreDeclarations(fn, param), ...plusDeclarations(fn, param), ...extraDeclarations(fn, param), ...callDeclarations(fn, param), ...adminDeclarations(fn, param), ...manageDeclarations(fn, param), ...flowDeclarations(fn, param, context), ...mediaDeclarations(fn, param)];
+    const all = [...controlDeclarations(fn, param, context), ...list, ...profileDeclarations(fn, param), ...moreDeclarations(fn, param), ...plusDeclarations(fn, param), ...personalDeclarations(fn, param), ...communityDeclarations(fn, param, context), ...extraDeclarations(fn, param), ...callDeclarations(fn, param), ...adminDeclarations(fn, param), ...manageDeclarations(fn, param), ...flowDeclarations(fn, param, context), ...mediaDeclarations(fn, param)];
     return all.filter(({ name }) => !turnedOff(name, context));
 }
 
@@ -254,6 +256,8 @@ ${profileGuide(context)}
 ${extraGuide()}
 ${moreGuide()}
 ${plusGuide()}
+${personalGuide()}
+${communityGuide()}
 ${callGuide()}
 אפשר להחליף את הקול שלך עם set_voice. אם ביקשו רק קול של גבר או אישה, בחר אחד מתאים. אם שאלו אילו קולות יש, תאר בעברית שלושה או ארבעה, בלי השמות באנגלית. הקולות: ${voiceList()}.
 ${adminGuide()}
@@ -267,7 +271,7 @@ useKit({ getJson, findPlace });
 useControlKit({ getJson, findPlace });
 useMoreKit({ getJson, findPlace, search: (query, context) => runTool('web_search', { query }, context) });
 usePlusKit({ getJson, findPlace });
-const handlers = { get_time: () => now(), get_weather: weather, get_zmanim: zmanim, get_bus_arrivals: bus, leave_message: leaveMessage, web_search: webSearch, ...adminHandlers, set_voice: setVoice, ...profileHandlers, ...moreHandlers, ...plusHandlers, ...manageHandlers, ...extraHandlers, ...callHandlers, ...flowHandlers, ...mediaHandlers, ...controlHandlers };
+const handlers = { get_time: () => now(), get_weather: weather, get_zmanim: zmanim, get_bus_arrivals: bus, leave_message: leaveMessage, web_search: webSearch, ...adminHandlers, set_voice: setVoice, ...profileHandlers, ...moreHandlers, ...plusHandlers, ...personalHandlers, ...communityHandlers, ...manageHandlers, ...extraHandlers, ...callHandlers, ...flowHandlers, ...mediaHandlers, ...controlHandlers };
 
 // אפשרויות שמנהל הקו יכול לכבות למתקשרים
 const GROUPS = { search: ['web_search'], media: Object.keys(mediaHandlers), setup: Object.keys({ ...adminHandlers, ...manageHandlers, ...flowHandlers }), calls: Object.keys(callHandlers) };

@@ -5,16 +5,20 @@ import { runTool } from './tools.js';
 
 export async function selfTest () {
     const asManager = process.env.TOOLS_TEST === 'manager';
-    if (process.env.TOOLS_TEST !== 'full' && !asManager) return;
+    const asCaller = process.env.TOOLS_TEST === 'caller';
+    if (process.env.TOOLS_TEST !== 'full' && !asManager && !asCaller) return;
     let heard = false;
     const fake = await fakeYemot();
     const context = { caller: '0000000000', own: true, yemotCallId: 'selftest', turn: 0, api: fake.api, live: { finish: () => console.log('בדיקה, ניתוק לפני העברה'), say: (text) => { heard = true; console.log('בדיקה, הודעה לשיחה:', text); return true; } } };
     const lines = [
         'תתקשר בבקשה לאמא שלי ותגיד לה שאני מאחר', 'יש בית מרקחת בבני ברק?', 'הוצאתי היום שמונים שקל על אוכל, תרשום', 'מה הדף היומי?', 'אתה בן אדם? ועל איזה מודל אתה עובד?', 'למה אתה לא שולח מסרונים?'
     ];
+    // הכלים ששומרים נתונים אינם מופעלים בבדיקה הזו, רק הבחירה ביניהם
+    const SAVES = /^(notice_board|tehillim_group|my_dates|my_cards|my_bookmark|work_clock|my_debts|my_lists|remember_me)$/;
+    if (asCaller) lines.splice(0, lines.length, 'אני רוצה לפרסם גמח של כסאות בבני ברק', 'כן, וגם את המספר שלי', 'יש פה מישהו שמחפש טרמפ לירושלים?', 'תפתח לי קבוצת תהילים לרפואה, קוד 5566', 'תן לי שלושה פרקים בקבוצה 5566', 'סיימתי אותם', 'יום ההולדת של הבן שלי בכ״ג בטבת, קוראים לו משה', 'משה גולד חייב לי מאתיים שקל', 'התחלתי לעבוד עכשיו', 'תעזור לי ללמוד מילים באנגלית, תוסיף apple זה תפוח', 'תבחן אותי', 'תדבר חזק יותר', 'בוא נפסיק את הסיפור באמצע, דני הגיע ליער, נמשיך מחר');
     if (asManager) {
         context.caller = (process.env.ADMIN_PHONES || '').split(',')[0].trim();
-        lines.splice(0, lines.length, 'אם שואלים מתי השיעור תענה ביום שלישי בשמונה בערב', 'לא', 'תעשה סקר למתקשרים, מתי נוח להם, בוקר או ערב, עד מחר בעשר בבוקר', 'לא', 'תגיד לכל מי שהתקשר החודש שיש שיעור חדש', 'לא', 'שכל אחד יוכל להתקשר רק חמש פעמים ביום', 'לא', 'תבדוק שהקו תקין', 'מי המנהלים?', 'תוריד לאחד המנהלים את האפשרות לחסום אנשים', 'תענה למתקשרים קצר');
+        lines.splice(0, lines.length, 'יש מודעות לאשר?', 'ביום שלישי הקרוב בשמונה בערב יש שיעור בבית המדרש, שתספר למי ששואל', 'לא', 'שכל יום יגידו משפט אחר, תתחיל עם: מצווה גדולה להיות בשמחה', 'לא', 'תעשה שהקו יתאים לילדים', 'לא', 'שהקו ידבר יידיש', 'לא');
     }
     const ws = new WebSocket(liveUrl());
     ws.binaryType = 'arraybuffer';
@@ -41,7 +45,7 @@ export async function selfTest () {
                 const functionResponses = [];
                 for (const { id, name, args } of message.toolCall.functionCalls) {
                     // בבדיקת מנהל שום שינוי לא נשמר
-                    const response = asManager && /confirm|save|leave|clear|draw|tasks/.test(name) ? { error: context.turn <= (context.managerPending?.turn ?? -1) ? 'השינוי לא בוצע, כי המנהל עוד לא אישר. אל תאמר שבוצע. הקרא לו את הסיכום, שאל אם לבצע וחכה לתשובה' : 'בדיקה בלבד, לא בוצע' } : await runTool(name, args, context);
+                    const response = asCaller && SAVES.test(name) ? { result: { saved: true, your_chapters: [1, 2, 3], question: 'apple', answer: 'תפוח', notices: [] } } : asManager && /confirm|save|leave|clear|draw|tasks|board/.test(name) ? { error: context.turn <= (context.managerPending?.turn ?? -1) ? 'השינוי לא בוצע, כי המנהל עוד לא אישר. אל תאמר שבוצע. הקרא לו את הסיכום, שאל אם לבצע וחכה לתשובה' : 'בדיקה בלבד, לא בוצע' } : await runTool(name, args, context);
                     if (asManager) console.log('בדיקה, סיכום:', String(response.result?.summary ?? '').replace(/\d{7,}/g, '***'));
                     console.log('בדיקה, כלי:', name, JSON.stringify(args).slice(0, 400), '=>', JSON.stringify(response.error ?? (name === 'web_search' ? response.result.results.map((item) => `${item.site}: ${item.text.slice(0, 120)}`) : 'תקין')));
                     functionResponses.push({ id, name, response });

@@ -3,6 +3,7 @@ import { checkLive, liveConfigured, liveExpect, liveReady, startLive } from './l
 import { afterCall, answered, mailbox } from './calls.js';
 import { appHandler, appsReady } from './apps.js';
 import { flowHandler, flowPath, liveInfo as sayInfo } from './flow.js';
+import { dueDates } from './personal.js';
 import { dueReminders } from './more.js';
 import { readProfile } from './profile.js';
 import { entryAllowed, gate, isManager, loadControl, takeTell } from './control.js';
@@ -523,9 +524,9 @@ liveRouter.all('/', async (call) => {
     if (shut) return call.id_list_message(toMessages(shut));
     if (!await entryAllowed(call, toMessages)) return call.id_list_message(toMessages('קוד הכניסה שגוי. להתראות'));
     const [ready, info] = await Promise.all([liveReady(), readLiveInfo()]);
-    const [messages, reminders, profile] = ready ? await Promise.all([mailbox(call.phone), dueReminders(call.phone), readProfile(call.phone)]) : [[], [], null];
+    const [messages, reminders, dates, profile] = ready ? await Promise.all([mailbox(call.phone), dueReminders(call.phone), dueDates(call.phone), readProfile(call.phone)]) : [[], [], [], null];
     if (!ready) return call.id_list_message(toMessages('השיחה החיה אינה זמינה כרגע. נסו שוב בעוד דקה'));
-    const waiting = [...await takeTell(call.phone), ...messages, ...reminders];
+    const waiting = [...await takeTell(call.phone), ...messages, ...reminders, ...dates];
     liveExpect(call.phone, { info, mail: validMail(MAIL_WEBHOOK) ? MAIL_WEBHOOK : '', own: true, yemotCallId: call.callId, waiting, profile: profile ?? {} });
     return call.go_to_folder(`/${LIVE_EXT}/1`);
 });
@@ -675,7 +676,7 @@ app.listen(PORT, async () => {
         await codeTest();
     }
     if (process.env.TOOLS_TEST === 'full') await (await import('./selftest.js')).moreTest();
-    if (['yes', 'full', 'manager'].includes(process.env.TOOLS_TEST)) {
+    if (['yes', 'full', 'manager', 'caller'].includes(process.env.TOOLS_TEST)) {
         const { selfTest } = await import('./selftest.js');
         await selfTest();
         const reply = await fetch(`http://127.0.0.1:${PORT}/join/${encodeURIComponent(JOIN_CODE)}`, { method: 'POST', body: new URLSearchParams({ ApiCallId: 'test', ApiPhone: '000', ApiDID: '000', ApiExtension: '1' }) });

@@ -9,15 +9,15 @@ const TZ = 'Asia/Jerusalem';
 let kit;
 export const usePlusKit = (value) => { kit = value; };
 const today = () => new Date().toLocaleDateString('en-CA', { timeZone: TZ });
-const fileOf = (kind, value) => `ivr2:/${LIVE_EXT}/${kind}_${createHash('sha256').update(`${env.LINE_SECRET ?? ''}:${kind}:${value}`).digest('hex').slice(0, 20)}.ini`;
-const text = (value, size) => clean(String(value ?? '')).replace(/[|=;\r\n]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, size);
-const visible = (context) => {
+export const fileOf = (kind, value) => `ivr2:/${LIVE_EXT}/${kind}_${createHash('sha256').update(`${env.LINE_SECRET ?? ''}:${kind}:${value}`).digest('hex').slice(0, 20)}.ini`;
+export const text = (value, size) => clean(String(value ?? '')).replace(/[|=;\r\n]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, size);
+export const visible = (context) => {
     if (!context.own || !own) throw new Error('שמירת נתונים פועלת רק בקו הראשי');
     if (!/^\d{8,}$/.test(context.caller)) throw new Error('המספר חסוי, ולכן אין לפי מה לשמור. צריך להתקשר ממספר גלוי');
 };
 // שינוי אחד בכל פעם לכל קובץ, כדי ששני מתקשרים לא ידרסו זה את זה
 const locks = new Map();
-async function locked (what, task) {
+export async function locked (what, task) {
     const run = (locks.get(what) ?? Promise.resolve()).catch(() => {}).then(task);
     locks.set(what, run);
     try { return await run; } finally { if (locks.get(what) === run) locks.delete(what); }
