@@ -3,6 +3,7 @@ import { liveConfigured, liveExpect, liveReady, startLive } from './live.js';
 import { afterCall, answered, mailbox } from './calls.js';
 import { appHandler, appsReady } from './apps.js';
 import { flowHandler, flowPath, liveInfo as sayInfo } from './flow.js';
+import { dueReminders } from './more.js';
 import { readProfile } from './profile.js';
 import { cleanInfo, runTool, validMail } from './tools.js';
 import { toPhoneWav } from './audio.js';
@@ -55,6 +56,7 @@ if (!GEMINI_API_KEY) console.warn('חסר GEMINI_API_KEY. השרת פועל, א�
 
 // אפשר לשנות כאן את אופי התשובות
 const SYSTEM = `אתה עוזר קולי בשיחת טלפון בעברית. השאלות מגיעות מזיהוי דיבור וייתכנו בהן שגיאות.
+דבר כמו חבר טוב: חם, פשוט ובגובה העיניים, ובשפה מכובדת. אם שואלים מי פיתח או פתח אותך: חברת הטכנולוגיה סטאר. המודל עצמו הוא של גוגל.
 ענה בקצרה, עד ארבעה משפטים, במשפטים קצרים ופשוטים שנוח לשמוע.
 בלי רשימות, סימני עיצוב, קישורים, אימוג'י או ראשי תיבות.
 המאזינים שומרי תורה ומצוות. דבר בשפה נקייה ומכובדת, אל תפסוק הלכה והפנה לרב מוסמך.
@@ -505,7 +507,8 @@ const liveRouter = YemotRouter({
 liveRouter.all('/', async (call) => {
     if (!openToAll && !allowed.has(digits(call.phone))) return call.id_list_message(toMessages('המספר שלך אינו מורשה בקו זה'));
     const [ready, info] = await Promise.all([liveReady(), readLiveInfo()]);
-    const [waiting, profile] = ready ? await Promise.all([mailbox(call.phone), readProfile(call.phone)]) : [[], null];
+    const [messages, reminders, profile] = ready ? await Promise.all([mailbox(call.phone), dueReminders(call.phone), readProfile(call.phone)]) : [[], [], null];
+    const waiting = [...messages, ...reminders];
     if (!ready) return call.id_list_message(toMessages('השיחה החיה אינה זמינה כרגע. נסו שוב בעוד דקה'));
     liveExpect(call.phone, { info, mail: validMail(MAIL_WEBHOOK) ? MAIL_WEBHOOK : '', own: true, yemotCallId: call.callId, waiting, profile: profile ?? {} });
     return call.go_to_folder(`/${LIVE_EXT}/1`);
@@ -649,10 +652,11 @@ app.listen(PORT, async () => {
         console.log(`סריקת עלויות: ${seen} שלוחות`);
         for (const item of found) console.log('עלות אפשרית:', item);
     }
-    if (process.env.TOOLS_TEST === 'code') {
+    if (['code', 'full'].includes(process.env.TOOLS_TEST)) {
         const { codeTest } = await import('./selftest.js');
         await codeTest();
     }
+    if (process.env.TOOLS_TEST === 'full') await (await import('./selftest.js')).moreTest();
     if (['yes', 'full'].includes(process.env.TOOLS_TEST)) {
         const { selfTest } = await import('./selftest.js');
         await selfTest();

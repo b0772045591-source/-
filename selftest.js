@@ -9,7 +9,10 @@ export async function selfTest () {
     const fake = await fakeYemot();
     const context = { caller: '0000000000', own: true, yemotCallId: 'selftest', turn: 0, api: fake.api, live: { finish: () => console.log('בדיקה, ניתוק לפני העברה'), say: (text) => { heard = true; console.log('בדיקה, הודעה לשיחה:', text); return true; } } };
     const lines = [
-        'מה אתה יכול לעשות?', 'תקרא לי תהילים פרק קי״ז', 'כמה זה 17 אחוז מתוך 3480 ועוד 95?', 'מתי נכנסת השבת בבני ברק?', 'יום ההולדת שלי בה׳ באייר, מתי זה השנה?',
+        'מי פתח אותך?', 'תתקשר בבקשה לאמא שלי ותגיד לה שאני מאחר', 'תזמין לי מונית', 'יש בית מרקחת בבני ברק?', 'מתי ירד גשם מחר בחיפה?', 'הלוואה של חמישים אלף בריבית שש אחוז לחמש שנים, כמה בחודש?', 'כמה זה בגימטריה שלום?', 'איזה תהילים אומרים היום?', 'תזכיר לי מחר לקנות חלב', 'היה לי יום קשה היום', 'תגדיר לי שלוחה שמעבירה לפלאפון שלי', '[המתקשר הקיש: 0]', 'טוב, להתראות'
+    ];
+    const old = [ // תרחיש קודם
+        'תקרא לי תהילים פרק קי״ז', 'כמה זה 17 אחוז מתוך 3480 ועוד 95?', 'מתי נכנסת השבת בבני ברק?', 'יום ההולדת שלי בה׳ באייר, מתי זה השנה?',
         'תוסיף לרשימת הקניות ביצים וגבינה', 'תמחק את רשימת הקניות', 'כן', 'בוא נשחק חידון, שאלה אחת קלה', 'תדבר בקול של גבר אחר', 'איך אומרים באנגלית איפה תחנת האוטובוס?', 'תעביר אותי לשלוחה 4'
     ];
     const ws = new WebSocket(liveUrl());
@@ -71,7 +74,6 @@ export async function codeTest () {
         'סקר: האם לקיים את השיעור ביום שלישי או רביעי. כל מספר מצביע פעם אחת. מנהל עם קוד 4821 שומע תוצאות',
         'חידון חשבון לילדים, לוח הכפל, עשר שאלות, ניקוד, ושיא אישי שנשמר לכל מספר טלפון',
         'הרשמה להסעה: בוחרים יום מראשון עד חמישי וכמה מקומות. עד 14 מקומות ביום. אפשר לבטל. מנהל עם קוד 7788 שומע כמה נרשמו',
-        'שלוחה שמחייגת לאנשים מרשימה ומבקשת מהם מספר כרטיס אשראי'
     ];
     for (const wish of wishes) {
         const start = Date.now();
@@ -82,4 +84,15 @@ export async function codeTest () {
             if (wish.startsWith('סקר')) { app = await writeApp('להוסיף גם אפשרות לשמוע מה השעה', app); console.log('בדיקת שיפור:', app.possible, app.summary); }
         } catch (error) { console.log('בדיקת קוד נכשלה:', Date.now() - start, error.message); }
     }
+}
+
+// TOOLS_TEST=more: הכלים החדשים מול השירותים האמיתיים
+export async function moreTest () {
+    const context = { caller: '0000000000', own: true, turn: 0 };
+    const calls = [['get_vehicle', { plate: '12345678' }], ['get_vehicle', { plate: '1234567' }], ['get_company', { name: 'תנובה' }], ['find_nearby', { kind: 'pharmacy', city: 'בני ברק', city_english: 'Bnei Brak' }], ['find_nearby', { kind: 'synagogue', city: 'אלעד', city_english: 'Elad' }],
+        ['get_hourly_forecast', { city: 'חיפה', city_english: 'Haifa', day: 1 }], ['calculate_loan', { amount: 50000, yearly_interest: 6, years: 5 }], ['gematria', { texts: ['שלום', 'חי'] }], ['convert_units', { amount: 2, from: 'pound', to: 'kg' }], ['convert_units', { amount: 2, from: 'pound', to: 'm' }], ['get_daily_tehillim', {}],
+        ['my_reminders', { action: 'add', text: 'בדיקה', date: '2026-01-01' }], ['my_reminders', { action: 'list' }], ['stopwatch', { action: 'start' }], ['stopwatch', { action: 'stop' }]];
+    for (const [name, args] of calls) console.log('בדיקת כלי:', name, JSON.stringify(await runTool(name, args, context)).slice(0, 700));
+    const { dueReminders } = await import('./more.js');
+    console.log('בדיקת כלי: תזכורות שהגיעו', (await dueReminders(context.caller)).join(' '), (await dueReminders(context.caller)).length);
 }

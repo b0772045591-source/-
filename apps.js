@@ -34,7 +34,8 @@ ${DOCS}
 - סיסמה למנהל שמוגדרת בשלוחה: רק מה שהמבקש מסר במפורש. אם ביקש ניהול ולא מסר קוד, בכניסה הראשונה בקש לקבוע קוד ושמור אותו ב-store.
 - מידע אמיתי בלבד: אל תכתוב בקוד שעות, מחירים, טלפונים או עובדות שהמבקש לא מסר. ציטוטים ומקורות תורניים רק דרך info.source.
 - הקהל שומר תורה ומצוות: תוכן מכובד, בלי פסיקת הלכה, בלי בידור חילוני. אל תבקש סיסמאות של שירותים אחרים, מספר זהות או פרטי תשלום. אל תבנה דבר שמטרתו הטעיה, התחזות, הטרדה או איסוף פרטים בלי ידיעת המתקשר.
-- עד 250 שורות. בלי הערות ארוכות.
+- כל מתקשר משנה או מבטל רק מה שהוא עצמו שמר. אם call.phone ריק ונדרש זיהוי, הסבר שצריך להתקשר ממספר גלוי.
+- קוד קריא עם שורות חדשות, עד 250 שורות. בלי הערות ארוכות.
 החזר possible, reason, title (שם קצר בעברית), summary (שניים או שלושה משפטים פשוטים בעברית: מה המתקשר שומע ומה כל מקש עושה), code.
 אם הבקשה דורשת דבר שאי אפשר, כמו תשלום, חיוג לאנשים, שליחת הודעות או הקלטת קול, החזר possible=false והסבר קצר ב-reason. אם רק חלק אינו אפשרי, בנה את השאר וציין זאת ב-summary.`;
 const STRING = { type: 'STRING' };
@@ -122,6 +123,21 @@ export async function rehearse (code, { get = fetchPublic } = {}) {
     return { asked, spoken };
 }
 
+// עין שנייה: מחפשת טעויות בהיגיון שהרצה מדומה לא תופסת. אם התיקון עצמו לא תקין, נשארים עם הקוד המקורי
+const REVIEWER = `אתה בודק קוד קפדן של שלוחות טלפון. קיבלת בקשה וקוד. חפש טעויות אמיתיות בלבד: משהו שהמבקש ביקש ולא נעשה, מתקשר שיכול לשנות או למחוק נתונים של אחרים, מונה שלא מתאים לנתונים, הרשמה כפולה, קוד מנהל שנחשף בהקראה, מספר חסוי (call.phone ריק) שמזוהה כמתקשר אחר, הקראה בעברית שגויה או חסרה, ותפריט שלא אומר מה כל מקש עושה.
+${DOCS}
+אם הכול תקין החזר ok=true ו-code ריק. אחרת ok=false, ב-problems רשימה קצרה, וב-code הקוד המלא המתוקן, בלי לשנות דבר אחר.`;
+async function review (description, app, options) {
+    try {
+        const reply = await writeJson(REVIEWER, `הבקשה:\n${description}\n\nהקוד:\n${app.code}`, { type: 'OBJECT', properties: { ok: { type: 'BOOLEAN' }, problems: STRING, code: STRING }, required: ['ok', 'problems', 'code'] }, 45_000);
+        const code = String(reply.code ?? '').replace(/^\s*```\w*\n?|```\s*$/g, '').trim();
+        if (reply.ok || !code) return;
+        await rehearse(code, options);
+        app.code = code;
+        console.log('[קוד] הסקירה תיקנה:', clean(reply.problems).slice(0, 200));
+    } catch (error) { console.log('[קוד] הסקירה דולגה:', clean(error.message).slice(0, 120)); }
+}
+
 export async function writeApp (description, previous, options) {
     const base = previous ? `זה הקוד הנוכחי של השלוחה "${previous.title}":\n${previous.code}\n\nשנה אותו לפי הבקשה, ושמור על כל השאר ועל שמות המפתחות ב-store:\n${description}` : description;
     let request = base;
@@ -131,6 +147,7 @@ export async function writeApp (description, previous, options) {
         app.code = String(app.code ?? '').replace(/^\s*```\w*\n?|```\s*$/g, '').trim();
         try {
             const { asked, spoken } = await rehearse(app.code, options);
+            await review(base, app, options);
             console.log(`[קוד] נכתבה שלוחה: ${app.code.split('\n').length} שורות, ניסיון ${attempt}, בבדיקה ${spoken} הקראות ו-${asked} הקשות`);
             return app;
         } catch (error) {
