@@ -46,7 +46,7 @@ function untilOf ({ until, for_minutes: minutes }) {
         if (wanted <= clock()) wanted = `${clock(Date.now() + 86_400_000).slice(0, 10)} ${hour}`;
     }
     if (!/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01]) ([01]\d|2[0-3]):[0-5]\d$/.test(wanted)) throw new Error('המועד אינו ברור. צריך שעה, או תאריך ושעה');
-    if (wanted <= clock()) throw new Error('המועד כבר עבר');
+    if (wanted <= clock()) throw new Error(`המועד כבר עבר. עכשיו ${clock()}`);
     return wanted;
 }
 
@@ -262,6 +262,11 @@ function guard (context) {
     }
 }
 
+// שעות במילים, כי העוזר טועה לפעמים בקריאת ספרות
+const HOURS = ['שתים עשרה', 'אחת', 'שתיים', 'שלוש', 'ארבע', 'חמש', 'שש', 'שבע', 'שמונה', 'תשע', 'עשר', 'אחת עשרה'];
+const part = (hour) => hour < 5 ? 'בלילה' : hour < 12 ? 'בבוקר' : hour < 16 ? 'בצהריים' : hour < 18 ? 'אחר הצהריים' : hour < 21 ? 'בערב' : 'בלילה';
+export const inWords = (text) => text.replace(/(מ-|ב-)?\b([01]\d|2[0-3]):([0-5]\d)\b/g, (_, prefix, hour, minute) => `${prefix ? prefix[0] : ''}${HOURS[hour % 12]}${minute === '00' ? '' : minute === '30' ? ' וחצי' : minute === '15' ? ' ורבע' : ` ו-${Number(minute)} דקות`} ${part(Number(hour))}`);
+
 // כל שינוי מוכן קודם, ונשמר רק אחרי שהמנהל שמע את הסיכום וענה
 const change = (build) => async (args, context) => {
     guard(context);
@@ -271,7 +276,7 @@ const change = (build) => async (args, context) => {
     const summary = await build(args, draft, context);
     draft.log = [...state.log, { time: clock(), by: digits(context.caller), what: summary.slice(0, 160) }].slice(-60);
     context.managerPending = { summary, draft, base: state, turn: context.turn };
-    return { saved: false, summary, next: 'עוד לא נשמר. אמור את הסיכום, כולל המספר ספרה ספרה אם יש, ושאל אם לבצע. רק אחרי כן ברור הפעל manager_confirm' };
+    return { saved: false, summary: inWords(summary), next: 'עוד לא נשמר. הקרא את summary מילה במילה, בלי לשנות שעות או ימים, ומספר טלפון ספרה ספרה. ואז שאל אם לבצע. רק אחרי כן ברור הפעל manager_confirm' };
 };
 
 async function confirm (args, context) {
