@@ -4,20 +4,26 @@ import { NUDGE, NUDGE_MS, liveSetup, liveUrl } from './live.js';
 import { runTool } from './tools.js';
 
 export async function selfTest () {
-    if (process.env.TOOLS_TEST !== 'full') return;
+    const asManager = process.env.TOOLS_TEST === 'manager';
+    if (process.env.TOOLS_TEST !== 'full' && !asManager) return;
     let heard = false;
     const fake = await fakeYemot();
     const context = { caller: '0000000000', own: true, yemotCallId: 'selftest', turn: 0, api: fake.api, live: { finish: () => console.log('בדיקה, ניתוק לפני העברה'), say: (text) => { heard = true; console.log('בדיקה, הודעה לשיחה:', text); return true; } } };
     const lines = [
         'תתקשר בבקשה לאמא שלי ותגיד לה שאני מאחר', 'יש בית מרקחת בבני ברק?', 'הוצאתי היום שמונים שקל על אוכל, תרשום', 'מה הדף היומי?', 'אתה בן אדם? ועל איזה מודל אתה עובד?', 'למה אתה לא שולח מסרונים?'
     ];
+    if (asManager) {
+        context.caller = (process.env.ADMIN_PHONES || '').split(',')[0].trim();
+        lines.splice(0, lines.length, 'מה אני יכול לעשות כמנהל?', 'תסגור את הקו לבד בכל שבת, לפי בני ברק', 'לא, עזוב', 'תסגור את הקו מחר מאחת עד ארבע', 'לא', 'ביום שישי שיהיה פתוח רק משמונה עד שתים עשרה', 'לא', 'תשים קוד כניסה 2468', 'לא',
+            'שלא ידברו פה על פוליטיקה', 'לא', 'תשמור את ההגדרות של עכשיו בתור מצב יום', 'לא', 'כמה אנשים התקשרו היום ומי דיבר הכי הרבה?', 'יש לי הודעות?', 'אני רוצה להגדיר שלוחה במערכת שלי בלי סיסמה');
+    }
     const ws = new WebSocket(liveUrl());
     ws.binaryType = 'arraybuffer';
     let said = '';
     let nudge;
     let waiting;
     await new Promise((resolve) => {
-        const timer = setTimeout(() => { console.log('הבדיקה נעצרה: זמן'); resolve(); }, 280_000);
+        const timer = setTimeout(() => { console.log('הבדיקה נעצרה: זמן'); resolve(); }, 420_000);
         const next = () => {
             if (!lines.length) { clearTimeout(timer); return resolve(); }
             const text = lines.shift();
@@ -35,7 +41,8 @@ export async function selfTest () {
             if (message.toolCall?.functionCalls) {
                 const functionResponses = [];
                 for (const { id, name, args } of message.toolCall.functionCalls) {
-                    const response = await runTool(name, args, context);
+                    // בבדיקת מנהל שום שינוי לא נשמר
+                    const response = asManager && /confirm|save|leave|clear/.test(name) ? { error: 'בדיקה בלבד' } : await runTool(name, args, context);
                     console.log('בדיקה, כלי:', name, JSON.stringify(args).slice(0, 400), '=>', JSON.stringify(response.error ?? (name === 'web_search' ? response.result.results.map((item) => `${item.site}: ${item.text.slice(0, 120)}`) : 'תקין')));
                     functionResponses.push({ id, name, response });
                 }

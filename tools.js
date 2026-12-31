@@ -10,7 +10,7 @@ import { mediaDeclarations, mediaGuide, mediaHandlers } from './media.js';
 import { isVoice, voiceList } from './voices.js';
 import { webSearch } from './search.js';
 import { clean } from './yemot.js';
-import { controlDeclarations, controlGuide, controlHandlers, featureOff } from './control.js';
+import { controlDeclarations, controlGuide, controlHandlers, featureOff, useControlKit } from './control.js';
 
 // הכלים שהעוזר יכול להפעיל בזמן שיחה: שעה ותאריך, מזג אוויר, זמני היום, אוטובוסים והשארת הודעה
 const TZ = 'Asia/Jerusalem';
@@ -264,6 +264,7 @@ ${mediaGuide()}
 }
 
 useKit({ getJson, findPlace });
+useControlKit({ getJson, findPlace });
 useMoreKit({ getJson, findPlace, search: (query, context) => runTool('web_search', { query }, context) });
 usePlusKit({ getJson, findPlace });
 const handlers = { get_time: () => now(), get_weather: weather, get_zmanim: zmanim, get_bus_arrivals: bus, leave_message: leaveMessage, web_search: webSearch, ...adminHandlers, set_voice: setVoice, ...profileHandlers, ...moreHandlers, ...plusHandlers, ...manageHandlers, ...extraHandlers, ...callHandlers, ...flowHandlers, ...mediaHandlers, ...controlHandlers };

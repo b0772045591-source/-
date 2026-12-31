@@ -8,7 +8,7 @@ import { VOICES } from './voices.js';
 import { HELP, greeting, saveProfile } from './profile.js';
 import { addSecret, clean } from './yemot.js';
 import { makeLeveler } from './audio.js';
-import { codeTyped, dailyMs, managerGreeting } from './control.js';
+import { callEnded, callLimit, codeTyped, dailyMs, lineVoice, managerGreeting } from './control.js';
 
 const env = process.env;
 const num = (name, fallback) => Number(env[name]) || fallback;
@@ -348,7 +348,7 @@ class Call {
         this.tag = rand(5);
         this.caller = (/sip:([^@;>]+)/.exec(invite.get('from'))?.[1] ?? '').replace(/\D/g, '') || 'חסוי';
         this.context = { ...sip.contextFor(this.caller), caller: this.caller, turn: 0, live: this };
-        this.context.voice = voices.get(this.caller) ?? this.context.profile?.voice;
+        this.context.voice = voices.get(this.caller) ?? this.context.profile?.voice ?? lineVoice(this.context);
         this.active = Date.now();
         this.history = [];
         this.tools = [];
@@ -397,9 +397,10 @@ class Call {
         this.seq = randomBytes(2).readUInt16BE();
         this.stamp = randomBytes(4).readUInt32BE();
         this.ssrc = randomBytes(4).readUInt32BE();
-        const total = Math.min(left, this.context.outbound ? 5 * 60_000 : MAX_CALL_MS);
+        const longest = callLimit(this.context, MAX_CALL_MS);
+        const total = Math.min(left, this.context.outbound ? 5 * 60_000 : longest);
         this.limit = setTimeout(() => this.end('סוף הזמן', true), total);
-        if (total > 90_000) this.warn = setTimeout(() => this.say(`[הודעת מערכת, לא של המתקשר: השיחה תסתיים בעוד דקה, כי ${left < MAX_CALL_MS ? 'נגמר הזמן היומי של המספר הזה, והוא מתחדש בחצות' : 'זה האורך המרבי של שיחה, ואפשר להתקשר שוב מיד'}. אמור זאת בקצרה]`), total - 60_000);
+        if (total > 90_000) this.warn = setTimeout(() => this.say(`[הודעת מערכת, לא של המתקשר: השיחה תסתיים בעוד דקה, כי ${left < longest ? 'נגמר הזמן היומי של המספר הזה, והוא מתחדש בחצות' : 'זה האורך המרבי של שיחה, ואפשר להתקשר שוב מיד'}. אמור זאת בקצרה]`), total - 60_000);
         this.nextFrame = Date.now();
         this.player = setInterval(() => this.play(), 10);
         this.watch = setInterval(() => {
@@ -767,6 +768,7 @@ class Call {
             limits.systems.set(this.sip.username, (limits.systems.get(this.sip.username) ?? 0) + used);
             limits.phones.set(this.usageKey, (limits.phones.get(this.usageKey) ?? 0) + used);
         }
+        if (this.counted && this.context.own && !this.context.outbound) callEnded(this.caller, used / 1000);
         this.sip.lastUsed = Date.now();
         log(this.sip.name, `שיחה הסתיימה: ${reason}, ${Math.round(used / 1000)} שניות, קול ראשון תוך ${this.firstAudio ?? 'לא התקבל'}, תשובות ${this.turns}, קטיעות ${this.interruptions}, חבילות קול שהתקבלו ${this.received}, ${this.level.summary()}${this.tools.length ? `, כלים: ${this.tools.join(', ')}` : ''}`);
         if (!this.sip.guest) onCallEnd();
