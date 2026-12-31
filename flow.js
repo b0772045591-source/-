@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { connected, folderOf, label, parse } from './admin.js';
 import { writeJson } from './gemini.js';
+import { appId, appLimit, appLink, appsReady, loadApp, saveApp, writeApp } from './apps.js';
 import { clean } from './yemot.js';
 
 const env = process.env;
@@ -117,33 +118,57 @@ export async function design (description) {
     throw new Error('תכנון השלוחה לא הצליח. אפשר לנסות שוב בתיאור פשוט יותר');
 }
 
-async function prepare ({ extension, description }, context) {
+async function prepare ({ extension, description, improve_existing: improve }, context) {
     const client = connected(context);
-    if (!flowPath || !env.RENDER_EXTERNAL_URL) throw new Error('שלוחות API אינן מופעלות בשרת');
+    if (!env.RENDER_EXTERNAL_URL || (!flowPath && !appsReady())) throw new Error('שלוחות API אינן מופעלות בשרת');
     const folder = folderOf(extension);
     if (!folder) throw new Error('צריך לבחור שלוחה פנימית, ולא את השלוחה הראשית');
     const wish = clean(String(description ?? '').trim());
     if (!wish) throw new Error('חסר תיאור של מה שהשלוחה צריכה לעשות');
-    const planning = plan(client, folder, String(description).slice(0, 2500), context);
+    if (appsReady()) appLimit(context.caller);
+    context.live?.busy?.(6 * 60_000);
+    const planning = plan(client, folder, String(description).slice(0, 4000), context, improve === true || improve === 'true').finally(() => context.live?.busy?.(0));
     const waited = await Promise.race([planning.then((result) => ({ result }), (error) => ({ error })), new Promise((resolve) => setTimeout(resolve, 9000, null))]);
     if (waited?.error) throw waited.error;
     if (waited) return waited.result;
     // לוקח זמן: ממשיכים לדבר, והתוצאה תימסר כשתהיה מוכנה
     const tell = (text) => context.live?.say(`[הודעת מערכת, ואינה אישור של המתקשר: ${text}]`);
-    planning.then((result) => tell(`תכנון שלוחת ה-API הסתיים. ${JSON.stringify(result)}`), (error) => tell(`תכנון השלוחה נכשל: ${clean(error.message)}. הצע לנסות שוב`));
-    return { planning: true, next: 'אמור שהתכנון לוקח עד דקה, ושתעדכן כשיהיה מוכן. אל תשאל אם לשמור עד שתגיע הודעה' };
+    planning.then((result) => tell(`הקוד של שלוחת ה-API נכתב ונבדק. ${JSON.stringify(result)}`), (error) => tell(`כתיבת השלוחה נכשלה: ${clean(error.message)}. הצע לנסות שוב`));
+    return { planning: true, next: 'אמור שאתה כותב עכשיו את הקוד ובודק אותו, שזה לוקח דקה או שתיים, ושאפשר להמשיך לדבר בינתיים. אל תשאל אם לשמור עד שתגיע הודעה' };
 }
 
-async function plan (client, folder, description, context) {
-    const [current, design_] = await Promise.all([client.read(`ivr2:${folder}/ext.ini`), design(description)]);
-    if (!design_.possible) return { possible: false, reason: String(design_.reason ?? '').slice(0, 300), next: 'הסבר למתקשר בקצרה והצע חלופה' };
-    const settings = flowSettings(design_.flow, env.RENDER_EXTERNAL_URL);
+async function plan (client, folder, description, context, improve) {
+    const current = await client.read(`ivr2:${folder}/ext.ini`);
     const before = parse(current);
-    context.pending = { folder, wanted: settings, current, replace: Boolean(current?.trim()), body: '', turn: context.turn };
+    const old = improve ? appId(before.api_link) : null;
+    if (improve && !old) throw new Error(`ב${label(folder)} אין שלוחה שהעוזר כתב לה קוד. אפשר ליצור חדשה`);
+    const previous = old ? await loadApp(old) : null;
+    if (old && !previous) throw new Error('הקוד הקודם של השלוחה לא נמצא. אפשר ליצור אותה מחדש');
+    let wanted;
+    let summary;
+    let ready;
+    try {
+        if (!appsReady()) throw new Error('שמירת קוד אינה מופעלת');
+        const app = await writeApp(description, previous);
+        if (!app.possible) return { possible: false, reason: String(app.reason ?? '').slice(0, 300), next: 'הסבר למתקשר בקצרה מה אי אפשר והצע חלופה' };
+        summary = app.summary;
+        // הקוד נשמר רק אחרי אישור, ואז נקבעת הכתובת
+        ready = async () => ({ api_link: appLink(await saveApp({ ...app, data: previous?.data }, context.caller)) });
+        wanted = { type: 'api', title: clean(app.title).replace(/[\r\n=]/g, ' ').slice(0, 60) || 'שלוחת API', api_url_post: 'yes', api_say_tts: 'no' };
+    } catch (error) {
+        if (previous || !flowPath) throw error;
+        console.error('[שלוחת API] עוברים לתכנון בשלבים:', clean(error.message));
+        const steps = await design(description);
+        if (!steps.possible) return { possible: false, reason: String(steps.reason ?? '').slice(0, 300), next: 'הסבר למתקשר בקצרה והצע חלופה' };
+        summary = steps.summary;
+        wanted = flowSettings(steps.flow, env.RENDER_EXTERNAL_URL);
+    }
+    context.pending = { folder, wanted, ready, current, replace: Boolean(current?.trim()), body: '', turn: context.turn };
+    const change = previous ? 'הקוד שלה יעודכן, הנתונים שנשמרו בה יישארו, ויישמר גיבוי' : 'ההגדרות שלה יוחלפו, ויישמר גיבוי';
     return {
-        saved: false, extension: label(folder), summary: String(design_.summary).slice(0, 500), steps: design_.flow.steps.length,
-        ...(before.type ? { must_say_first: `${label(folder)} כבר תפוסה${before.title ? ` בשם ${before.title}` : ''}. ההגדרות שלה יוחלפו, ויישמר גיבוי.` } : {}),
-        next: 'עוד לא נשמר. אמור את must_say_first אם יש, ספר מה השלוחה תעשה ושאל אם לשמור. אחרי שיענה כן, הפעל yemot_save_extension'
+        saved: false, extension: label(folder), summary: String(summary).slice(0, 700),
+        ...(before.type ? { must_say_first: `${label(folder)} כבר תפוסה${before.title ? ` בשם ${before.title}` : ''}. ${change}.` } : {}),
+        next: 'עוד לא נשמר. אמור את must_say_first אם יש, ספר מה השלוחה תעשה ושאל אם לשמור או לשנות משהו. אחרי שיענה כן, הפעל yemot_save_extension. אם ביקש שינוי לפני השמירה, הפעל שוב את הכלי עם התיאור המלא כולל השינוי'
     };
 }
 
@@ -176,21 +201,35 @@ export function flowHandler ({ toMessages, runTool, answer }) {
     };
 }
 
-async function information (step, value, { runTool, answer }) {
+const sentence = {
+    time: (r) => `השעה ${r.time}. ${r.weekday}, ${r.hebrew_date}`,
+    weather: (r) => `עכשיו ${r.now.temperature} מעלות, ${r.now.sky}. היום בין ${r.days[0].min} ל ${r.days[0].max} מעלות`,
+    zmanim: (r) => Object.entries(r.times).map(([name, time]) => `${name} ${time}`).join('. '),
+    bus: (r) => r.departures.length ? r.departures.map((item) => `קו ${item.line} בשעה ${item.time}`).join('. ') : 'לא נמצאו נסיעות קרובות',
+    shabbat: (r) => r.items.map((item) => `${item.what}${item.time ? ` בשעה ${item.time}` : ''}`).join('. '),
+    currency: (r) => `השער היציג הוא ${r.result} שקלים`,
+    source: (r) => `${r.source}. ${r.text}`
+};
+const TOOLS = { ...INFO, shabbat: 'get_shabbat_times', currency: 'convert_currency', source: 'read_source' };
+const argsFor = { weather: (v) => ({ city: v }), zmanim: (v) => ({ city: v }), shabbat: (v) => ({ city: v }), bus: (v) => ({ stop_code: v }), currency: (v) => ({ from: v, amount: 1 }), source: (v) => ({ reference: v }), time: () => ({}) };
+
+// מידע חי כמשפט מוכן להקראה
+export async function liveInfo (name, value, { runTool }) {
+    if (!Object.hasOwn(sentence, name)) return 'המידע אינו זמין כרגע';
     try {
-        if (step.info === 'ai') return await answer(value);
-        const args = { weather: { city: value }, zmanim: { city: value }, bus: { stop_code: value }, time: {} }[step.info];
-        const { result, error } = await runTool(INFO[step.info], args, {});
-        if (error) return error;
-        if (step.info === 'time') return `השעה ${result.time}. ${result.weekday}, ${result.hebrew_date}`;
-        if (step.info === 'weather') return `עכשיו ${result.now.temperature} מעלות, ${result.now.sky}. היום בין ${result.days[0].min} ל ${result.days[0].max} מעלות`;
-        if (step.info === 'zmanim') return Object.entries(result.times).map(([name, time]) => `${name} ${time}`).join('. ');
-        return result.departures.length ? result.departures.map((item) => `קו ${item.line} בשעה ${item.time}`).join('. ') : 'לא נמצאו נסיעות קרובות';
+        const { result, error } = await runTool(TOOLS[name], argsFor[name](value), {});
+        return error || sentence[name](result);
     } catch { return 'המידע אינו זמין כרגע'; }
+}
+async function information (step, value, { runTool, answer }) {
+    try { return step.info === 'ai' ? await answer(value) : await liveInfo(step.info, value, { runTool }); } catch { return 'המידע אינו זמין כרגע'; }
 }
 
 export const flowHandlers = { yemot_prepare_api_extension: prepare };
-export const flowDeclarations = (fn, param) => [fn('yemot_prepare_api_extension', 'מתכנן שלוחת API חכמה לפי תיאור: תפריטים, קבלת הקשות, מידע חי ותשובות של בינה מלאכותית. דורש כניסה קודמת. אינו שומר', {
-    extension: param('מספר השלוחה'), description: param('תיאור מלא של מה שהשלוחה עושה: מה נאמר, מה המתקשר מקיש, ומה קורה בכל בחירה')
+export const flowDeclarations = (fn, param) => [fn('yemot_prepare_api_extension', 'כותב קוד לשלוחת API חדשה לפי תיאור, בודק אותו ומכין לשמירה: תפריטים, הקשות, חישובים, שמירת נתונים, סקרים, הרשמה, משחקים, מידע חי, בינה מלאכותית וחיבור לשרת או API של המתקשר. גם משפר שלוחה כזו שכבר קיימת. דורש כניסה קודמת. אינו שומר', {
+    extension: param('מספר השלוחה'), description: param('תיאור מלא ומדויק של מה שהשלוחה עושה: מה נאמר, מה מקישים, מה קורה בכל בחירה, מה נשמר, וכל טקסט, מספר או כתובת שהמתקשר מסר. בשיפור: מה לשנות'),
+    improve_existing: param('true כשמבקשים לשנות או לתקן שלוחה קיימת שהעוזר כתב', 'BOOLEAN')
 }, ['extension', 'description'])];
-export const flowGuide = () => `כשהמתקשר מבקש ליצור שלוחת API או שלוחה חכמה, היכנס למערכת עם yemot_login, ברר מה השלוחה צריכה לעשות והפעל yemot_prepare_api_extension. השמירה ב-yemot_save_extension. אם יש לו כבר שרת וכתובת משלו, הגדר במקום זה שלוחה מסוג api עם api_link.`;
+export const flowGuide = () => `אתה יכול לכתוב קוד לשלוחות API, והוא רץ בשרת של הקו בלי עלות. כשהמתקשר מבקש שלוחת API, שלוחה חכמה או משהו שאין לו סוג מוכן: היכנס למערכת עם yemot_login, ברר בשתיים או שלוש שאלות מה השלוחה צריכה לעשות, והפעל yemot_prepare_api_extension. השמירה ב-yemot_save_extension.
+דוגמאות להציע: סקר או הצבעה עם תוצאות, הרשמה לאירוע לפי מספר טלפון, מונה או רשימת תורנים, חידון עם ניקוד, מחשבון, לוח הודעות שמנהל מעדכן בהקשות, קו מידע, תרגול חשבון לילדים, עוזר חכם בנושא מסוים, ובדיקת מידע משרת של המתקשר.
+חיבור לשרת קיים של המתקשר: אם השרת שלו כבר מדבר בשפה של ימות, הגדר שלוחה מסוג api עם api_link והכתובת. אם יש לו רק כתובת שמחזירה מידע, כתוב שלוחה שפונה אליה, ומסור את הכתובת המלאה בתיאור. כתובת מבקשים לומר לאט, חוזרים עליה ומאשרים.`;

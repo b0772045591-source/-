@@ -13,7 +13,7 @@ export const KINDS = {
 const RULES = `הקהל שומר תורה ומצוות. כתוב בעברית תקנית, נקייה ומכובדת, שנעים לשמוע בטלפון. התוכן מקורי לגמרי, ולא העתקה או חיקוי של שיר, ספר או תוכנית קיימים.
 בלי תוכן לא צנוע, רכילות, אלימות קשה, פוליטיקה, בידור חילוני או דתות אחרות, ובלי פגיעה באדם או התחזות לאדם אמיתי.
 אל תפסוק הלכה, ואל תמציא מקורות תורניים, ציטוטים או מעשים על אנשים אמיתיים. עובדות: רק מה שאתה בטוח בו.
-אם הבקשה אינה מתאימה, החזר refused=true. בלי סימני עיצוב, אימוג'י או קישורים, ומספרים כתובים במילים.`;
+אם הבקשה אינה מתאימה, החזר refused=true, וב-reason הסבר במשפט אחד מה בדיוק לא מתאים ואיך אפשר לשנות את הבקשה. אל תסרב לבקשה תמימה רק כי היא קצרה או מצחיקה. בלי סימני עיצוב, אימוג'י או קישורים, ומספרים כתובים במילים.`;
 
 const STRING = { type: 'STRING' };
 const day = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
@@ -57,15 +57,16 @@ async function start (args, context) {
     usage.total++;
     running++;
     const live = context.live;
+    live?.busy?.(8 * 60_000);
     create(job).then(
         (name) => live?.say(`[הודעת מערכת: היצירה מוכנה ונשמרה ב${label(job.folder)}, קובץ ${name}. ספר למתקשר בקצרה]`),
         (error) => {
             console.error('[יצירה] נכשלה:', clean(error.message));
             usage.total--;
             usage.callers.set(context.caller, mine);
-            live?.say(`[הודעת מערכת: הכנת היצירה נכשלה: ${error.public ?? 'תקלה בשירות'}. אמור למתקשר שאפשר לנסות שוב]`);
+            live?.say(`[הודעת מערכת: הכנת היצירה נכשלה: ${error.public ?? 'תקלה בשירות'}. הסבר למתקשר את הסיבה והצע ניסוח או נושא אחר]`);
         }
-    ).finally(() => { running--; });
+    ).finally(() => { running--; live?.busy?.(0); });
     return { started: true, next: `אמור שההכנה התחילה ותימשך כמה דקות, ושאפשר להמשיך לדבר או לנתק. בסיום הקובץ יחכה ב${label(job.folder)}` };
 }
 
@@ -74,7 +75,7 @@ export async function compose (job) {
     if (job.kind === 'song') {
         const text = await writeJson(`אתה כותב מילים לשירים. ${RULES}\nכתוב שיר בחרוזים ובמשקל קצבי אחיד: בתים קצרים של ארבע שורות ופזמון שחוזר. כל בית הוא מחרוזת אחת, והשורות מופרדות בפסיקים.`,
             `נושא: ${job.subject}\nסגנון: ${STYLES[job.style].title}\nמספר בתים כולל הפזמונים: ${job.length > 1 ? 7 : 5}`,
-            { type: 'OBJECT', properties: { refused: { type: 'BOOLEAN' }, title: STRING, stanzas: { type: 'ARRAY', items: STRING } }, required: ['refused', 'title', 'stanzas'] });
+            { type: 'OBJECT', properties: { refused: { type: 'BOOLEAN' }, reason: STRING, title: STRING, stanzas: { type: 'ARRAY', items: STRING } }, required: ['refused', 'title', 'stanzas'] });
         check(text, text.stanzas);
         const audio = await readAloud(text.stanzas.slice(0, 9).map((stanza) => ({ voice: job.first, text: stanza })), `דקלם את הבית כמו שיר, במקצב ברור וקבוע, ברגש, בסגנון ${STYLES[job.style].title}.`);
         return { title: text.title, samples: await withMusic(audio, job.style) };
@@ -82,21 +83,21 @@ export async function compose (job) {
     if (job.kind === 'podcast') {
         const text = await writeJson(`אתה עורך פודקאסטים. ${RULES}\nכתוב שיחה טבעית ומעניינת בין שני מגישים, 1 ו-2, שמתחלפים. בתחילה אמרו שזו תוכנית שהוכנה בבינה מלאכותית. פתיחה מסקרנת, דוגמאות, שאלות ותשובות וסיכום. כל קטע עד ארבעה משפטים.`,
             `נושא: ${job.subject}\nאורך: בערך ${words} מילים בסך הכול`,
-            { type: 'OBJECT', properties: { refused: { type: 'BOOLEAN' }, title: STRING, turns: { type: 'ARRAY', items: { type: 'OBJECT', properties: { speaker: { type: 'INTEGER' }, text: STRING }, required: ['speaker', 'text'] } } }, required: ['refused', 'title', 'turns'] });
+            { type: 'OBJECT', properties: { refused: { type: 'BOOLEAN' }, reason: STRING, title: STRING, turns: { type: 'ARRAY', items: { type: 'OBJECT', properties: { speaker: { type: 'INTEGER' }, text: STRING }, required: ['speaker', 'text'] } } }, required: ['refused', 'title', 'turns'] });
         check(text, text.turns);
         const audio = await readAloud(text.turns.slice(0, 60).map((turn) => ({ voice: turn.speaker === 2 ? job.other : job.first, text: turn.text })), 'דבר כמו מגיש בפודקאסט, בטבעיות ובעניין.');
         return { title: text.title, samples: await opening(join(audio, 280), job.style) };
     }
     const text = await writeJson(`אתה כותב לקריינות. ${RULES}\nכתוב טקסט לקריינות בקול אחד, מחולק לקטעים של עד חמישה משפטים. אם המתקשר מסר נוסח מדויק, השתמש בו.`,
         `בקשה: ${job.subject}\nאורך: בערך ${words} מילים, או פחות אם הבקשה קצרה כמו הודעה או ברכה`,
-        { type: 'OBJECT', properties: { refused: { type: 'BOOLEAN' }, title: STRING, parts: { type: 'ARRAY', items: STRING } }, required: ['refused', 'title', 'parts'] });
+        { type: 'OBJECT', properties: { refused: { type: 'BOOLEAN' }, reason: STRING, title: STRING, parts: { type: 'ARRAY', items: STRING } }, required: ['refused', 'title', 'parts'] });
     check(text, text.parts);
     const audio = await readAloud(text.parts.slice(0, 40).map((part) => ({ voice: job.first, text: part })), 'הקרא בקריינות נעימה, ברורה ומלאת הבעה.');
     return { title: text.title, samples: join(audio, 450) };
 }
 
 function check (text, parts) {
-    if (text.refused) throw Object.assign(new Error('הבקשה לא מתאימה'), { public: 'הבקשה אינה מתאימה לקו. אפשר לבחור נושא אחר' });
+    if (text.refused) throw Object.assign(new Error('הבקשה לא מתאימה'), { public: `הבקשה לא התאימה. הסיבה: ${clean(text.reason || 'התוכן אינו מתאים לקו').slice(0, 200)}` });
     if (!parts?.length) throw new Error('לא נכתב תוכן');
 }
 

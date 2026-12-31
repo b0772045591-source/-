@@ -198,6 +198,7 @@ function setTimer ({ minutes, seconds, label }, context) {
     if (context.timers > 10) throw new Error('יש כבר יותר מדי טיימרים');
     const name = clean(String(label ?? '')).slice(0, 80);
     const { live } = context;
+    live?.busy?.((time + 5) * 1000);
     setTimeout(() => live?.say(`[הודעת מערכת: הטיימר הסתיים${name ? `: ${name}` : ''}. אמור זאת עכשיו למתקשר]`), time * 1000).unref();
     return { set: true, seconds: time, next: 'אמור שהטיימר הופעל, ושהוא פועל כל עוד השיחה פתוחה' };
 }

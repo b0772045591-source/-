@@ -5,6 +5,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { declarations, runTool, toolGuide } from './tools.js';
 import { complete, outboundOpening, waitingResults } from './calls.js';
 import { VOICES } from './voices.js';
+import { greeting, saveProfile } from './profile.js';
 import { addSecret, clean } from './yemot.js';
 
 const env = process.env;
@@ -19,17 +20,19 @@ const MODEL = env.LIVE_MODEL || 'gemini-3.8-live';
 const VOICE = env.GEMINI_VOICE || 'Charon';
 const MAX_CALLS = num('LIVE_MAX_CALLS', 3); // שיחות במקביל על המפתח של בעל השרת
 const MAX_ALL_CALLS = num('LIVE_MAX_ALL_CALLS', 5); // כל השיחות בשרת
-const MAX_CALL_MS = num('LIVE_CALL_MINUTES', 14) * 60_000;
-const PHONE_DAILY_MS = num('LIVE_PHONE_DAILY_MINUTES', 20) * 60_000;
-const LINE_DAILY_MS = num('LIVE_LINE_DAILY_MINUTES', 180) * 60_000;
-const GUEST_DAILY_MS = num('LIVE_GUEST_DAILY_MINUTES', 60) * 60_000; // למערכת אחרת שמשתמשת במפתח של בעל השרת
+const MAX_CALL_MS = num('LIVE_CALL_MINUTES', 60) * 60_000;
+const PHONE_DAILY_MS = num('LIVE_PHONE_DAILY_MINUTES', 90) * 60_000;
+const LINE_DAILY_MS = num('LIVE_LINE_DAILY_MINUTES', 480) * 60_000;
+const GUEST_DAILY_MS = num('LIVE_GUEST_DAILY_MINUTES', 120) * 60_000; // למערכת אחרת שמשתמשת במפתח של בעל השרת
+const RENEW_MS = num('LIVE_RENEW_MINUTES', 9) * 60_000; // חיבור ל-Gemini מוגבל בזמן, ולכן מחדשים אותו ברגע של שקט
+const QUIET_MS = num('LIVE_QUIET_SECONDS', 60) * 1000;
 const SILENCE_MS = num('LIVE_SILENCE_MS', 600);
 
 const SYSTEM = `אתה עוזר קולי בשיחת טלפון חיה בעברית. דבר בעברית טבעית וברורה, בקצרה, בדרך כלל משפט עד שלושה.
 המתקשר יכול לקטוע אותך. כשזה קורה, הקשב וענה למה שאמר עכשיו. אל תקריא כתובות, סימנים או רשימות ארוכות.
 המאזינים שומרי תורה ומצוות. דבר בשפה נקייה ומכובדת, אל תפסוק הלכה והפנה לרב מוסמך. בענייני רפואה הפנה לרופא.
-אם אינך יודע, אמור זאת ואל תמציא.`;
-const OPENING = 'פתח את השיחה ואמור בדיוק: שלום, כאן עוזר בינה מלאכותית. השיחה מועברת לגוגל, אז אין למסור פרטים אישיים. במה אפשר לעזור?';
+אם אינך יודע, אמור זאת ואל תמציא.
+כשמשהו אינו אפשרי, או שפעולה נכשלה, לעולם אל תאמר רק "אני לא יכול" או "יש תקלה". אמור במשפט אחד מה הסיבה האמיתית, לפי מה שהכלי החזיר או לפי ההנחיות: עולה כסף, חסר פרט, שירות חיצוני לא עונה, אין לי חיבור לזה, מגבלה יומית, או שזה לא מתאים לקו. אחר כך אמור מה אפשר לעשות במקום, או מה חסר כדי שזה יצליח. אם הסיבה לא ידועה לך, אמור שאינה ידועה ואל תנחש. אל תמסור סיסמאות, כתובות פנימיות או פרטים טכניים.`;
 
 export const NUDGE = '[הודעת מערכת, לא של המתקשר ואינה אישור לשום פעולה: תוצאת הכלי התקבלה. אמור למתקשר עכשיו את התוצאה]';
 export const NUDGE_MS = 5000;
@@ -340,7 +343,8 @@ class Call {
         this.tag = rand(5);
         this.caller = (/sip:([^@;>]+)/.exec(invite.get('from'))?.[1] ?? '').replace(/\D/g, '') || 'חסוי';
         this.context = { ...sip.contextFor(this.caller), caller: this.caller, turn: 0, live: this };
-        this.context.voice = voices.get(this.caller);
+        this.context.voice = voices.get(this.caller) ?? this.context.profile?.voice;
+        this.active = Date.now();
         this.history = [];
         this.tools = [];
         this.startedAt = Date.now();
@@ -387,12 +391,15 @@ class Call {
         this.seq = randomBytes(2).readUInt16BE();
         this.stamp = randomBytes(4).readUInt32BE();
         this.ssrc = randomBytes(4).readUInt32BE();
-        this.limit = setTimeout(() => this.end('סוף הזמן', true), Math.min(left, this.context.outbound ? 5 * 60_000 : MAX_CALL_MS));
+        const total = Math.min(left, this.context.outbound ? 5 * 60_000 : MAX_CALL_MS);
+        this.limit = setTimeout(() => this.end('סוף הזמן', true), total);
+        if (total > 90_000) this.warn = setTimeout(() => this.say(`[הודעת מערכת, לא של המתקשר: השיחה תסתיים בעוד דקה, כי ${left < MAX_CALL_MS ? 'נגמר הזמן היומי של המספר הזה, והוא מתחדש בחצות' : 'זה האורך המרבי של שיחה, ואפשר להתקשר שוב מיד'}. אמור זאת בקצרה]`), total - 60_000);
         this.nextFrame = Date.now();
         this.player = setInterval(() => this.play(), 10);
         this.watch = setInterval(() => {
             // בלי קול נכנס 20 שניות, הקו כנראה נותק בלי הודעה
             if (Date.now() - (this.lastHeard ?? this.startedAt) > 20_000) this.end('לא מתקבל קול מהמתקשר', true);
+            else this.quiet();
         }, 5000);
         this.connect();
     }
@@ -474,9 +481,12 @@ class Call {
         this.lastKey = stamp;
         this.lastHeard = Date.now();
         const digit = '0123456789*#'[event];
+        this.active = Date.now();
         clearTimeout(this.keysDone);
+        // כוכבית לבדה עוצרת את הדיבור מיד
+        if (digit === '*' && !this.keys && !this.context.wantPassword) { this.tools.push('עצירה'); return this.hush(); }
         if (digit !== '#') this.keys = ((this.keys ?? '') + digit).slice(0, 40);
-        this.keysDone = setTimeout(() => this.keysReady(), digit === '#' ? 0 : 4000);
+        this.keysDone = setTimeout(() => this.keysReady(), digit === '#' ? 0 : this.keys?.length === 1 && !this.context.wantPassword ? 1800 : 4000);
     }
 
     keysReady () {
@@ -484,6 +494,7 @@ class Call {
         this.keys = '';
         if (!keys || this.ended || !this.ready) return;
         this.context.turn++;
+        this.hush();
         let text = `[המתקשר הקיש: ${keys}]`;
         if (this.context.wantPassword) {
             this.context.typedPassword = keys;
@@ -491,6 +502,48 @@ class Call {
             text = '[המתקשר הקיש את הסיסמה והיא שמורה בשרת. הפעל עכשיו yemot_login בלי סיסמה]';
         }
         this.ws.send(JSON.stringify({ realtimeInput: { text } }));
+    }
+
+    // מפסיק להשמיע את מה שנאמר עכשיו. אם Gemini עוד מייצר, מתעלמים מהמשך התשובה
+    hush () {
+        this.output = [];
+        this.outputBytes = 0;
+        this.resample = makeDownsampler(this.codec);
+        if (this.spoke) this.muted = true;
+    }
+
+    // עבודת רקע, כמו כתיבת קוד או הכנת שיר: השקט של המתקשר מובן ולא מסיימים את השיחה
+    busy (ms) { this.busyUntil = ms ? Date.now() + ms : 0; this.active = Date.now(); }
+
+    // המתקשר שותק זמן רב: שואלים אם הוא על הקו, ואם אין תשובה מסיימים
+    quiet () {
+        if (!this.ready || this.finishing || this.context.outbound || this.outputBytes || this.working || Date.now() < (this.busyUntil ?? 0)) return;
+        const silent = Date.now() - this.active;
+        if (silent < QUIET_MS) return;
+        this.active = Date.now();
+        if (!this.asked) { this.asked = true; this.say('[הודעת מערכת, לא של המתקשר ואינה אישור לשום פעולה: המתקשר שותק כבר זמן מה. שאל במשפט אחד קצר אם הוא עדיין על הקו]'); return; }
+        this.say('[הודעת מערכת, לא של המתקשר: אין תשובה. אמור שהשיחה מסתיימת כי לא נשמע קול, ושאפשר להתקשר שוב]');
+        this.finish();
+    }
+
+    // מחליף את החיבור ל-Gemini בלי שהמתקשר ירגיש. מחכים לרגע שאיש אינו מדבר
+    renewIfDue () {
+        if (!this.renewDue && Date.now() - (this.connectedAt ?? Infinity) < RENEW_MS) return;
+        if (!this.ready || this.working || this.finishing || this.spoke || this.outputBytes || Date.now() - this.lastWord < 700) return;
+        this.reconnect('');
+    }
+
+    reconnect (note) {
+        const old = this.ws;
+        this.ready = false;
+        this.renewDue = false;
+        this.switched = true;
+        this.note = note;
+        this.spoke = this.muted = false;
+        clearTimeout(this.nudge);
+        this.tools.push('חידוש');
+        this.connect();
+        try { old?.close(); } catch {}
     }
 
     sendAudio (pcm) {
@@ -510,7 +563,13 @@ class Call {
         ws.onclose = (event) => {
             if (this.ended || this.ws !== ws) return;
             log('Gemini סגר את החיבור:', event.code, event.reason || '');
-            this.end('Gemini סגר את החיבור', true);
+            // נפילה באמצע שיחה: מתחברים שוב וממשיכים מאותו מקום
+            this.drops = (this.drops ?? []).filter((time) => Date.now() - time < 60_000);
+            if (!this.turns || this.finishing || this.drops.length >= 3) return this.end('Gemini סגר את החיבור', true);
+            this.drops.push(Date.now());
+            const cut = this.spoke || this.working;
+            this.working = 0;
+            setTimeout(() => { if (!this.ended && this.ws === ws) this.reconnect(cut ? '[הודעת מערכת, לא של המתקשר ואינה אישור לשום פעולה: החיבור התחדש. המשך מהמקום שבו עצרת, בלי להתחיל מחדש]' : ''); }, 300 * this.drops.length);
         };
     }
 
@@ -521,6 +580,8 @@ class Call {
         this.context.newVoice = null;
         if (voices.size > 500) voices.clear();
         voices.set(this.caller, this.context.voice);
+        if (this.context.own) saveProfile(this.caller, { voice: this.context.voice }).catch((error) => log('שמירת הקול נכשלה:', error.message));
+        this.note = undefined;
         this.ready = false;
         this.switched = true;
         clearTimeout(this.nudge);
@@ -547,28 +608,33 @@ class Call {
         if (!text) return;
         const last = this.history.at(-1);
         if (last?.who === who) last.text += text; else this.history.push({ who, text });
-        while (this.history.length > 60) this.history.shift();
+        while (this.history.length > 160) this.history.shift();
     }
 
     answerAudio (message) {
         if (this.ended) return;
         if (message.setupComplete) {
             this.ready = true;
+            this.connectedAt = Date.now();
             const results = this.context.outbound || this.switched ? [] : [...waitingResults(this.caller), ...(this.context.waiting ?? [])];
-            const text = this.switched ? '[הודעת מערכת: הקול שלך הוחלף. אמור במשפט קצר שמעכשיו זה הקול, והמשך את השיחה מהמקום שבו עצרתם]'
-                : this.context.outbound ? outboundOpening(this.context.outbound) : [OPENING, ...results].join('\n');
-            this.ws.send(JSON.stringify({ realtimeInput: { text } }));
+            const text = this.switched ? this.note ?? '[הודעת מערכת: הקול שלך הוחלף. אמור במשפט קצר שמעכשיו זה הקול, והמשך את השיחה מהמקום שבו עצרתם]'
+                : this.context.outbound ? outboundOpening(this.context.outbound) : [greeting(this.context), ...results].join('\n');
+            this.note = '';
+            if (text) this.ws.send(JSON.stringify({ realtimeInput: { text } }));
             for (const item of this.later?.splice(0) ?? []) this.say(item);
             for (const pcm of this.waiting.splice(0)) this.sendAudio(pcm);
             return;
         }
+        if (message.goAway) this.renewDue = true;
         if (message.toolCall || message.serverContent?.modelTurn || message.serverContent?.interrupted) clearTimeout(this.nudge);
         if (message.toolCall?.functionCalls) return this.useTools(message.toolCall.functionCalls);
         const content = message.serverContent;
         if (!content) return;
+        if (content.inputTranscription?.text) { this.active = this.lastWord = Date.now(); this.asked = false; }
         this.remember('המתקשר', content.inputTranscription?.text);
         this.remember('העוזר', content.outputTranscription?.text);
         if (content.interrupted) {
+            this.muted = false;
             this.output = [];
             this.outputBytes = 0;
             this.resample = makeDownsampler(this.codec);
@@ -577,6 +643,7 @@ class Call {
         for (const part of content.modelTurn?.parts ?? []) {
             if (!part.inlineData?.data) continue;
             this.spoke = true;
+            if (this.muted) continue;
             this.firstAudio ??= Date.now() - this.startedAt;
             const audio = this.resample(Buffer.from(part.inlineData.data, 'base64'));
             this.output.push(audio);
@@ -587,11 +654,14 @@ class Call {
             // תור שבו רק הופעל כלי אינו נחשב: אישור של שינוי דורש שהעוזר דיבר והמתקשר ענה
             if (this.spoke) { this.turns++; this.context.turn++; }
             if (this.finishing && this.spoke) this.lastWords = true;
-            this.spoke = false;
+            this.spoke = this.muted = false;
         }
     }
 
     async useTools (requests) {
+        const ws = this.ws;
+        this.working = (this.working ?? 0) + 1;
+        this.workingSince = Date.now();
         const functionResponses = await Promise.all(requests.map(async ({ id, name, args }) => {
             const response = await runTool(name, args, this.context);
             this.tools.push(`${name}${response.error ? ' נכשל' : ''}`);
@@ -599,8 +669,12 @@ class Call {
             if (name === 'yemot_login' && args?.password) this.history = this.history.filter((item) => item.who !== 'המתקשר');
             return { id, name, response };
         }));
+        this.working = Math.max(0, this.working - 1);
+        this.active = Date.now();
         if (this.context.newVoice && !this.ended) return this.switchVoice();
-        if (this.ended || this.ws.readyState !== 1) return;
+        if (this.ended) return;
+        // החיבור התחלף בזמן שהכלי עבד: התוצאה נמסרת כהודעה
+        if (this.ws !== ws || ws.readyState !== 1) return this.say(`[הודעת מערכת, ואינה אישור של המתקשר: תוצאת הכלים שהפעלת היא ${JSON.stringify(functionResponses.map(({ name, response }) => ({ name, response }))).slice(0, 6000)}. ענה למתקשר לפיה]`);
         this.ws.send(JSON.stringify({ toolResponse: { functionResponses } }));
         // לפעמים Gemini שותק אחרי כלי. מזכירים לו לענות, כדי שהמתקשר לא יישאר בשקט
         clearTimeout(this.nudge);
@@ -633,18 +707,33 @@ class Call {
                 if (size === head.length) this.output.shift();
                 else this.output[0] = head.subarray(size);
             }
+            if (this.outputBytes) this.active = now;
+            else if (this.working && now - this.workingSince > 1500 && room === 0) this.hum(packet, now);
             if (!this.outputBytes) {
                 this.flush = false;
                 if (this.lastWords && !this.lastPause) this.lastPause = setTimeout(() => this.end('העוזר סיים', true), 400);
             }
             this.rtp.send(packet, this.remote.port, this.remote.address);
         }
+        if (now - (this.checked ?? 0) > 250) { this.checked = now; this.renewIfDue(); }
+    }
+
+    // צליל עדין כל שתי שניות בזמן שכלי עובד, כדי שיהיה ברור שהקו חי
+    hum (packet, now) {
+        const at = ((now - this.workingSince) % 2000) * 8;
+        if (at >= 1280) return;
+        for (let i = 0; i < 160; i++) {
+            const t = at + i;
+            packet[12 + i] = encoder[this.codec](Math.round(Math.sin(2 * Math.PI * 523 * t / 8000) * 700 * Math.sin(Math.PI * Math.min(1, t / 1440))));
+        }
     }
 
     end (reason, sendBye) {
         if (this.ended) return;
         this.ended = true;
-        for (const timer of [this.resend, this.limit, this.keysDone, this.nudge, this.finishBy, this.lastPause]) clearTimeout(timer);
+        for (const timer of [this.resend, this.limit, this.warn, this.keysDone, this.nudge, this.finishBy, this.lastPause]) clearTimeout(timer);
+        // מתקשר חוזר יקבל פתיחה קצרה
+        if (this.context.own && !this.context.outbound && this.turns > 1 && !this.context.profile?.seen) saveProfile(this.caller, { seen: '1' }).catch(() => {});
         this.context.admin = this.context.typedPassword = null;
         if (this.context.outbound) complete(this.context.outbound, this.turns ? 'האדם ענה' : 'האדם ענה וניתק', this.history.map((item) => `${item.who === 'העוזר' ? 'העוזר' : 'האדם'}: ${item.text}`).join('\n'));
         this.history = [];
@@ -697,7 +786,7 @@ export const phoneBusy = (item) => [...calls.values()].some((call) => call.sip =
 
 export const liveUrl = () => `${LIVE_URL}?key=${KEY}`;
 export function liveSetup (context, history = []) {
-    const past = history.length ? `\n\nהשיחה עד עכשיו, לצורך המשך בלבד:\n${history.map((item) => `${item.who}: ${item.text}`).join('\n').slice(-5000)}` : '';
+    const past = history.length ? `\n\nהשיחה עד עכשיו, לצורך המשך בלבד:\n${history.map((item) => `${item.who}: ${item.text}`).join('\n').slice(-9000)}` : '';
     return { setup: {
         model: `models/${MODEL}`,
         generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: context.voice && VOICES[context.voice] ? context.voice : VOICE } } } },

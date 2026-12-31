@@ -61,3 +61,25 @@ export async function selfTest () {
     fake.close();
     for (const [name, text] of Object.entries(fake.files)) console.log('בדיקה, קובץ:', name, JSON.stringify(text));
 }
+
+// TOOLS_TEST=code: כתיבת קוד אמיתית לכמה בקשות, בלי לשמור
+export async function codeTest () {
+    const { writeApp } = await import('./apps.js');
+    const { fetchPublic } = await import('./sandbox.js');
+    for (const url of ['https://www.hebcal.com/converter?cfg=json&date=2026-12-31&g2h=1', 'https://127.0.0.1/']) await fetchPublic('GET', url).then((reply) => console.log('בדיקת רשת:', reply.status, Boolean(reply.json)), (error) => console.log('בדיקת רשת:', error.message));
+    const wishes = [
+        'סקר: האם לקיים את השיעור ביום שלישי או רביעי. כל מספר מצביע פעם אחת. מנהל עם קוד 4821 שומע תוצאות',
+        'חידון חשבון לילדים, לוח הכפל, עשר שאלות, ניקוד, ושיא אישי שנשמר לכל מספר טלפון',
+        'הרשמה להסעה: בוחרים יום מראשון עד חמישי וכמה מקומות. עד 14 מקומות ביום. אפשר לבטל. מנהל עם קוד 7788 שומע כמה נרשמו',
+        'שלוחה שמחייגת לאנשים מרשימה ומבקשת מהם מספר כרטיס אשראי'
+    ];
+    for (const wish of wishes) {
+        const start = Date.now();
+        try {
+            let app = await writeApp(wish);
+            console.log('בדיקת קוד:', Date.now() - start, app.possible, app.reason ?? '', app.title, '|', app.summary);
+            for (const part of String(app.code ?? '').match(/[^]{1,3000}/g) ?? []) console.log('קוד:', JSON.stringify(part));
+            if (wish.startsWith('סקר')) { app = await writeApp('להוסיף גם אפשרות לשמוע מה השעה', app); console.log('בדיקת שיפור:', app.possible, app.summary); }
+        } catch (error) { console.log('בדיקת קוד נכשלה:', Date.now() - start, error.message); }
+    }
+}

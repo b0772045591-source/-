@@ -1,7 +1,9 @@
 import express from 'express';
 import { liveConfigured, liveExpect, liveReady, startLive } from './live.js';
 import { afterCall, answered, mailbox } from './calls.js';
-import { flowHandler, flowPath } from './flow.js';
+import { appHandler, appsReady } from './apps.js';
+import { flowHandler, flowPath, liveInfo as sayInfo } from './flow.js';
+import { readProfile } from './profile.js';
 import { cleanInfo, runTool, validMail } from './tools.js';
 import { toPhoneWav } from './audio.js';
 import { joinSystem } from './systems.js';
@@ -503,9 +505,9 @@ const liveRouter = YemotRouter({
 liveRouter.all('/', async (call) => {
     if (!openToAll && !allowed.has(digits(call.phone))) return call.id_list_message(toMessages('המספר שלך אינו מורשה בקו זה'));
     const [ready, info] = await Promise.all([liveReady(), readLiveInfo()]);
-    const waiting = ready ? await mailbox(call.phone) : [];
+    const [waiting, profile] = ready ? await Promise.all([mailbox(call.phone), readProfile(call.phone)]) : [[], null];
     if (!ready) return call.id_list_message(toMessages('השיחה החיה אינה זמינה כרגע. נסו שוב בעוד דקה'));
-    liveExpect(call.phone, { info, mail: validMail(MAIL_WEBHOOK) ? MAIL_WEBHOOK : '', own: true, yemotCallId: call.callId, waiting });
+    liveExpect(call.phone, { info, mail: validMail(MAIL_WEBHOOK) ? MAIL_WEBHOOK : '', own: true, yemotCallId: call.callId, waiting, profile: profile ?? {} });
     return call.go_to_folder(`/${LIVE_EXT}/1`);
 });
 
@@ -627,6 +629,12 @@ if (flowPath) {
     flowRouter.all('/', flowHandler({ toMessages, runTool, answer: async (text) => (await ask([{ role: 'user', text }]))?.answer ?? 'התשובה אינה זמינה כרגע' }));
     app.use(flowPath, flowRouter.asExpressRouter);
 }
+// שלוחות שהעוזר כתב להן קוד. לכל אחת כתובת אקראית משלה
+if (appsReady()) {
+    const appRouter = YemotRouter({ timeout: '5m', uncaughtErrorHandler: (error, call) => { console.error('שגיאה בשלוחת קוד:', error.message); return call.id_list_message(toMessages('אירעה תקלה. נסו שוב מאוחר יותר')); } });
+    appRouter.all('/:id', appHandler({ toMessages, runTool, answer: async (text) => (await ask([{ role: 'user', text }]))?.answer ?? 'התשובה אינה זמינה כרגע', information: sayInfo }));
+    app.use('/app', appRouter.asExpressRouter);
+}
 if (JOIN_CODE) app.use(`/join/${encodeURIComponent(JOIN_CODE)}`, joinRouter.asExpressRouter);
 app.listen(PORT, async () => {
     console.log(`השרת פועל בפורט ${PORT}, מודלים: ${MODELS.join(', ')}`);
@@ -635,6 +643,16 @@ app.listen(PORT, async () => {
     await setupLiveExtensions();
     await startLive(() => setTimeout(() => checkUnits('אחרי שיחה חיה'), 60_000));
     await checkUnits('בהפעלה', process.env.UNITS_DETAILS === 'yes');
+    if (process.env.UNITS_SCAN === 'yes' && yemotReady) {
+        const { scanCosts } = await import('./costs.js');
+        const { seen, found } = await scanCosts(YEMOT_TOKEN);
+        console.log(`סריקת עלויות: ${seen} שלוחות`);
+        for (const item of found) console.log('עלות אפשרית:', item);
+    }
+    if (process.env.TOOLS_TEST === 'code') {
+        const { codeTest } = await import('./selftest.js');
+        await codeTest();
+    }
     if (['yes', 'full'].includes(process.env.TOOLS_TEST)) {
         const { selfTest } = await import('./selftest.js');
         await selfTest();
