@@ -260,7 +260,12 @@ export function codeTyped (keys, context) {
     context.managerCode = false;
     wrong = wrong.filter((time) => Date.now() - time < 3_600_000);
     if (wrong.length >= 5) return '[הודעת מערכת: היו יותר מדי קודים שגויים. אמור שאפשר לנסות שוב בעוד שעה]';
-    if (keys !== CODE) { wrong.push(Date.now()); return '[הודעת מערכת: קוד הניהול שגוי. אמור זאת, ושאפשר לנסות שוב עם manager_status]'; }
+    if (keys !== CODE) {
+        wrong.push(Date.now());
+        // הקשה נוספת נבדקת מיד, בלי לבקש שוב את הפעולה
+        if (wrong.length < 5) context.managerCode = context.wantPassword = true;
+        return `[הודעת מערכת: קוד הניהול שהוקש שגוי, הוקשו ${keys.length} ספרות. אמור זאת, ושאפשר פשוט להקיש אותו שוב ובסוף סולמית. הקוד לא נקלט בדיבור, רק בהקשה]`;
+    }
     context.managerOk = true;
     return '[הודעת מערכת: קוד הניהול נכון. אמור למנהל שאפשר להמשיך, ובצע את מה שביקש]';
 }
@@ -269,7 +274,7 @@ function guard (context) {
     if (!manager(context)) throw new Error('הפעולה פתוחה רק למנהלי הקו');
     if (CODE && !context.managerOk) {
         context.managerCode = context.wantPassword = true;
-        throw new Error('צריך קודם קוד ניהול. בקש מהמנהל להקיש אותו ובסופו סולמית, וחכה');
+        throw new Error('צריך קודם קוד ניהול. בקש מהמנהל להקיש אותו במקשים ובסופו סולמית, ולא לומר אותו בקול. חכה להודעה שהקוד נכון, ואז בצע מיד את מה שביקש בלי לשאול שוב');
     }
 }
 
