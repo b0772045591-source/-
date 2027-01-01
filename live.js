@@ -19,7 +19,7 @@ const PASSWORD = (env.SIP_PASSWORD || '').trim();
 const KEY = (env.GEMINI_API_KEY || '').trim();
 const LIVE_URL = env.GEMINI_LIVE_URL || 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // המודל הראשון הוא הטוב ביותר. אם גוגל לא פותחת איתו שיחה, עוברים לבא בתור, וחוזרים לראשון אחרי עשר דקות
-const LIVE_MODELS = (env.LIVE_MODEL || 'gemini-3.8-live,gemini-live-1,gemini-4-live').split(',').map((name) => name.trim()).filter(Boolean);
+const LIVE_MODELS = (env.LIVE_MODEL || 'gemini-live-1,gemini-4-live,gemini-3.8-live').split(',').map((name) => name.trim()).filter(Boolean);
 let modelAt = 0;
 let modelSince = 0;
 const liveModel = () => { if (modelAt && Date.now() - modelSince > 10 * 60_000) modelAt = 0; return LIVE_MODELS[modelAt]; };
