@@ -9,6 +9,20 @@ const MODELS = (env.WRITER_MODELS || 'gemini-3.8-flash,gemini-3.5-flash-lite,gem
 const LIVE_URL = env.GEMINI_LIVE_URL || 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 const LIVE_MODEL = env.LIVE_MODEL || 'gemini-3.8-live';
 
+// מודל שהמכסה שלו נגמרה נח, כדי שלא נבזבז עליו זמן בכל בקשה. אם כולם נחים, מנסים בכל זאת
+const resting = new Map();
+export const quotaError = (status, data) => Object.assign(new Error(`${status} ${data.error?.message ?? ''}`.split('\n')[0]), { quota: status === 429, details: status === 429 ? JSON.stringify(data.error ?? {}) : '' });
+export function restModel (model, error) {
+    if (!error?.quota) return;
+    const seconds = Number(/retry in ([\d.]+)s/i.exec(error.details)?.[1] ?? /"retryDelay":"([\d.]+)s"/.exec(error.details)?.[1]) || 60;
+    resting.set(model, Date.now() + (/PerDay/i.test(error.details) ? 30 * 60_000 : Math.min(600, Math.max(5, seconds)) * 1000));
+}
+export function awakeFirst (models) {
+    const awake = models.filter((model) => (resting.get(model) ?? 0) <= Date.now());
+    return [...awake, ...models.filter((model) => !awake.includes(model))];
+}
+const awakeOnly = (models) => { const awake = models.filter((model) => (resting.get(model) ?? 0) <= Date.now()); return awake.length ? awake : models; };
+
 async function writeWith (model, system, request, schema, signal) {
     const res = await fetch(`${API}/models/${model}:generateContent`, {
         method: 'POST',
@@ -21,7 +35,7 @@ async function writeWith (model, system, request, schema, signal) {
         signal
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(`${res.status} ${data.error?.message ?? ''}`);
+    if (!res.ok) throw quotaError(res.status, data);
     return JSON.parse((data.candidates?.[0]?.content?.parts ?? []).filter((part) => part.text && !part.thought).map((part) => part.text).join(''));
 }
 
@@ -35,12 +49,14 @@ export function writeJson (system, request, schema, totalMs = 90_000) {
         const finish = (error, value) => { clearInterval(more); clearTimeout(timer); stop.abort(); if (error) reject(error); else resolve(value); };
         const start = () => {
             if (stop.signal.aborted || running >= MODELS.length) return;
-            const model = MODELS[turn++ % MODELS.length];
+            const models = awakeOnly(MODELS);
+            const model = models[turn++ % models.length];
             running++;
             writeWith(model, system, request, schema, AbortSignal.any([stop.signal, AbortSignal.timeout(40_000)])).then(
                 (value) => { if (!stop.signal.aborted) finish(null, value); },
                 (error) => {
                     running--;
+                    restModel(model, error);
                     if (stop.signal.aborted) return;
                     if (!tried[model]) console.error(`[כתיבה] ${model}:`, clean(error.message));
                     tried[model] = true;

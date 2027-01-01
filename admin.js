@@ -25,6 +25,8 @@ async function login ({ system_number: number, password }, context) {
     context.typedPassword = null;
     if (/^[\d\s-]+$/.test(secret)) secret = secret.replace(/\D/g, '');
     if (!secret) {
+        // הממתינה עכשיו היא סיסמת המערכת, ולא קוד הניהול. בלי זה הסיסמה נבדקה כקוד ונפסלה
+        context.managerCode = false;
         context.wantPassword = true;
         return { next: 'בקש מהמתקשר להקיש את סיסמת הניהול ובסופה סולמית, או לומר אותה. אל תפעיל את הכלי שוב עד שתתקבל' };
     }
@@ -37,12 +39,14 @@ async function login ({ system_number: number, password }, context) {
         if (!(error instanceof SetupError)) throw error;
         if (error.wrongPassword) {
             for (const key of [`call:${context.caller}`, `system:${system}`, 'all']) failed(key);
+            context.managerCode = false;
             context.wantPassword = true;
             throw new Error('מספר המערכת או הסיסמה שגויים. אפשר להקיש שוב את הסיסמה וסולמית');
         }
         throw new Error(`ימות המשיח לא אישרה את הכניסה: ${error.detail}. ייתכן שהמערכת חסומה לכניסה מבחוץ או דורשת אימות נוסף`);
     }
-    context.wantPassword = false;
+    // אם מחכים גם לקוד ניהול, ההקשה הבאה היא הקוד ואסור שתישלח לגוגל
+    context.wantPassword = Boolean(context.managerCode);
     context.admin = client;
     context.pending = null;
     return { connected: true, next: 'שאל איזו שלוחה להגדיר ומה היא צריכה לעשות' };

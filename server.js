@@ -1,5 +1,6 @@
 import express from 'express';
-import { checkLive, liveConfigured, liveExpect, liveReady, startLive } from './live.js';
+import { awakeFirst, quotaError, restModel } from './gemini.js';
+import { checkLive, liveBlocked, liveConfigured, liveExpect, liveReady, startLive } from './live.js';
 import { afterCall, answered, mailbox } from './calls.js';
 import { appHandler, appsReady } from './apps.js';
 import { flowHandler, flowPath, liveInfo as sayInfo } from './flow.js';
@@ -110,7 +111,7 @@ async function askModel (model, history, timeoutMs) {
         signal: AbortSignal.timeout(timeoutMs)
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(`${res.status} ${data.error?.message ?? ''}`);
+    if (!res.ok) throw quotaError(res.status, data);
     const parts = data.candidates?.[0]?.content?.parts ?? [];
     const text = parts.filter((p) => p.text && !p.thought).map((p) => p.text).join(audio ? '' : ' ').trim();
     if (!text) throw new Error(`תשובה ריקה (${data.candidates?.[0]?.finishReason ?? data.promptFeedback?.blockReason ?? 'ללא סיבה'})`);
@@ -125,6 +126,7 @@ const HEDGE_MS = Number(process.env.HEDGE_MS) || 3500;
 function ask (history) {
     return new Promise((resolve) => {
         const deadline = Date.now() + ANSWER_TIMEOUT_MS;
+        const models = awakeFirst(MODELS);
         let next = 0;
         let running = 0;
         let done = false;
@@ -137,15 +139,16 @@ function ask (history) {
         };
         const start = () => {
             clearTimeout(timer);
-            if (done || next >= MODELS.length) return;
-            const model = MODELS[next++];
+            if (done || next >= models.length) return;
+            const model = models[next++];
             running++;
             timer = setTimeout(start, HEDGE_MS);
             askModel(model, history, Math.max(1000, deadline - Date.now())).then(finish, (error) => {
                 running--;
+                restModel(model, error);
                 if (done) return;
                 console.error(`שגיאה מ-${model}:`, error.message);
-                if (next < MODELS.length) start();
+                if (next < models.length) start();
                 else if (!running) finish(null);
             });
         };
@@ -523,6 +526,8 @@ liveRouter.all('/', async (call) => {
     const shut = await gate(call.phone, 'live', call.callId);
     if (shut) return call.id_list_message(toMessages(shut));
     if (!await entryAllowed(call, toMessages)) return call.id_list_message(toMessages('קוד הכניסה שגוי. להתראות'));
+    const full = liveBlocked(call.phone);
+    if (full) return call.id_list_message(toMessages(full));
     const managerOk = await managerEntry(call, toMessages);
     const [ready, info] = await Promise.all([liveReady(), readLiveInfo()]);
     const [messages, reminders, dates, profile] = ready ? await Promise.all([mailbox(call.phone), dueReminders(call.phone), dueDates(call.phone), readProfile(call.phone)]) : [[], [], [], null];

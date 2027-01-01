@@ -574,9 +574,11 @@ class Call {
     }
 
     keysReady () {
+        // באמצע חידוש החיבור שומרים את ההקשות ומחכים, כדי שסיסמה או בחירה לא יאבדו
+        if (this.keys && !this.ended && !this.ready) { this.keysDone = setTimeout(() => this.keysReady(), 300); return; }
         const keys = this.keys ?? '';
         this.keys = '';
-        if (!keys || this.ended || !this.ready) return;
+        if (!keys || this.ended) return;
         this.context.turn++;
         this.hush();
         let text = keys === '0' ? `[המתקשר הקיש: 0. אם ביקשת ממנו להקיש מספר, זו התשובה. אחרת אמור בדיוק: ${HELP}]` : `[המתקשר הקיש: ${keys}]`;
@@ -657,6 +659,7 @@ class Call {
         ws.onerror = () => {};
         ws.onclose = (event) => {
             if (this.ended || this.ws !== ws) return;
+            this.ready = false; // מה שנאמר עד החיבור החדש נשמר ומושלם
             log('Gemini סגר את החיבור:', event.code, event.reason || '');
             // נפילה באמצע שיחה: מתחברים שוב וממשיכים מאותו מקום
             this.drops = (this.drops ?? []).filter((time) => Date.now() - time < 60_000);
@@ -879,6 +882,30 @@ export async function startLive (callback) {
     if (!liveConfigured()) return log('השיחה החיה כבויה: חסרים SIP_USERNAME או SIP_PASSWORD');
     phone = new Phone({ username: USER, password: PASSWORD });
     try { await phone.start(); } catch (error) { log('הפעלה נכשלה:', error.message); phone = null; }
+}
+
+// השרת החינמי נרדם אחרי רבע שעה בלי פנייה מהאינטרנט, ושיחת SIP אינה נחשבת פנייה. לכן שיחה ארוכה נותקה באמצע.
+// בזמן שיחה, ועד חצי שעה אחריה, השרת פונה לעצמו. בשאר הזמן הוא נרדם כרגיל
+const AWAKE_MS = num('LIVE_AWAKE_MINUTES', 30) * 60_000;
+let lastCall = 0;
+export async function stayAwake (now = Date.now()) {
+    if (calls.size) lastCall = now;
+    if (!env.RENDER_EXTERNAL_URL || !lastCall || now - lastCall > AWAKE_MS) return false;
+    try { await fetch(`${env.RENDER_EXTERNAL_URL}/health`, { signal: AbortSignal.timeout(10_000) }); } catch (error) { log('הפנייה העצמית נכשלה:', error.message); }
+    return true;
+}
+setInterval(stayAwake, 4 * 60_000).unref();
+
+// הסיבה שהשיחה לא תיענה, כדי לומר אותה למתקשר במקום צליל תפוס. null כשאפשר להיכנס
+export function liveBlocked (caller) {
+    if (!phone) return null;
+    const active = [...calls.values()].filter((call) => call.counted);
+    if (active.length >= MAX_ALL_CALLS || (!phone.ownKey && active.filter((call) => !call.sip.ownKey).length >= MAX_CALLS)) return 'כל הקווים של השיחה החיה תפוסים כרגע. נסו שוב בעוד כמה דקות';
+    const limits = today();
+    const number = String(caller ?? '').replace(/\D/g, '') || 'חסוי';
+    if ((limits.phones.get(`${phone.username}/${number}`) ?? 0) >= dailyMs(number, PHONE_DAILY_MS)) return 'נגמרו הדקות היומיות שלך בשיחה החיה. אפשר להתקשר שוב אחרי חצות';
+    if (!phone.ownKey && limits.shared >= LINE_DAILY_MS) return 'השיחה החיה הגיעה למספר הדקות היומי של הקו. אפשר להתקשר שוב אחרי חצות';
+    return null;
 }
 
 export const liveReady = () => phone ? phone.ready() : Promise.resolve(false);

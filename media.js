@@ -3,6 +3,7 @@ import { STYLES, join, toWav, withMusic } from './audio.js';
 import { connected, folderOf, label, list, parse } from './admin.js';
 import { readAloud, writeJson } from './gemini.js';
 import { clean } from './yemot.js';
+import { leaveNote } from './calls.js';
 import { isMale, isVoice, VOICES } from './voices.js';
 
 export const KINDS = {
@@ -58,13 +59,15 @@ async function start (args, context) {
     running++;
     const live = context.live;
     live?.busy?.(8 * 60_000);
+    // מי שניתק בינתיים ישמע על כך בשיחה הבאה שלו
+    const tell = (message, note) => { if (!live?.say(message) && context.own) leaveNote(context.caller, note); };
     create(job).then(
-        (name) => live?.say(`[הודעת מערכת: היצירה מוכנה ונשמרה ב${label(job.folder)}, קובץ ${name}. ספר למתקשר בקצרה]`),
+        (name) => tell(`[הודעת מערכת: היצירה מוכנה ונשמרה ב${label(job.folder)}, קובץ ${name}. ספר למתקשר בקצרה]`, `${KINDS[job.kind].title} שהזמנת מוכן, ומחכה ב${label(job.folder)}, קובץ ${name}`),
         (error) => {
             console.error('[יצירה] נכשלה:', clean(error.message));
             usage.total--;
-            usage.callers.set(context.caller, mine);
-            live?.say(`[הודעת מערכת: הכנת היצירה נכשלה: ${error.public ?? 'תקלה בשירות'}. הסבר למתקשר את הסיבה והצע ניסוח או נושא אחר]`);
+            usage.callers.set(context.caller, Math.max(0, (usage.callers.get(context.caller) ?? 1) - 1));
+            tell(`[הודעת מערכת: הכנת היצירה נכשלה: ${error.public ?? 'תקלה בשירות'}. הסבר למתקשר את הסיבה והצע ניסוח או נושא אחר]`, `הכנת ${KINDS[job.kind].title} שהזמנת לא הצליחה: ${error.public ?? 'תקלה בשירות'}. אפשר לבקש שוב`);
         }
     ).finally(() => { running--; live?.busy?.(0); });
     return { started: true, next: `אמור שההכנה התחילה ותימשך כמה דקות, ושאפשר להמשיך לדבר או לנתק. בסיום הקובץ יחכה ב${label(job.folder)}` };
