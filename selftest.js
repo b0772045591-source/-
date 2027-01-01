@@ -117,10 +117,19 @@ export async function moreTest () {
 // TOOLS_TEST=talk: משווה הגדרות שיחה על דיבור אמיתי בעברית, ומודד כמה זמן עובר מסוף הדיבור עד התשובה
 export async function talkTest () {
     const { readAloud } = await import('./gemini.js');
-    const lines = ['כן.', 'מה השעה עכשיו?', 'אני רוצה לשאול משהו, איזה יום היום?', 'ספר לי בדיחה קצרה ונקייה.'];
+    const lines = ['כן.', 'מה השעה עכשיו?', 'אוטובוס יצא בשמונה ועשרים ונסע שעה וחמישים דקות. אחר כך חיכיתי עשרים וחמש דקות ונסעתי עוד ארבעים דקות. באיזו שעה הגעתי?', 'לראובן יש פי שלושה כסף משמעון. אם ראובן ייתן לשמעון עשרים שקלים, יהיה לשניהם אותו סכום. כמה כסף יש לכל אחד?', 'מחברת ועט עולים יחד אחד עשר שקלים. המחברת יקרה מהעט בעשרה שקלים. כמה עולה העט?'];
     const clips = await readAloud(lines.map((text) => ({ voice: 'Puck', text })), 'דבר בקצב רגיל.');
     const setupWith = (change) => { const base = liveSetup({ caller: '0', own: true, profile: {}, turn: 0 }); change(base.setup); return base; };
-    const variants = { 'אחרי השדרוג': [(s) => s, 500], 'שוב': [(s) => s, 500] };
+    const use = (model, thinkingLevel) => [(s) => { s.model = `models/${model}`; if (thinkingLevel) s.generationConfig.thinkingConfig = { thinkingLevel }; }, 500];
+    const variants = { 'gemini-3.8-live': use('gemini-3.8-live'), 'gemini-live-1': use('gemini-live-1'), 'gemini-live-1 LOW': use('gemini-live-1', 'LOW'), 'gemini-4-live': use('gemini-4-live'), 'gemini-4-live LOW': use('gemini-4-live', 'LOW'), 'extended LOW': use('gemini-3.8-live-extended-thinking', 'LOW') };
+    await Promise.all(['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-helium', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'].map(async (model) => {
+        const began = Date.now();
+        try {
+            const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: lines[3] + ' ענה במשפט אחד.' }] }] }), signal: AbortSignal.timeout(60_000) });
+            const data = await res.json();
+            console.log('בדיקת כתיבה:', model, res.status, Date.now() - began, 'מ"ש', JSON.stringify(data.candidates?.[0]?.content?.parts?.at(-1)?.text ?? data.error?.message ?? '').slice(0, 260), (JSON.stringify(data.error ?? {}).match(/"quotaValue":"\d+"/g) ?? []).join(' '));
+        } catch (error) { console.log('בדיקת כתיבה:', model, error.message); }
+    }));
     const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     for (const [name, [change, early]] of Object.entries(variants)) {
         await new Promise((resolve) => {
@@ -131,8 +140,9 @@ export async function talkTest () {
             let heard = '';
             let said = '';
             let busy = false;
+            let fillers = 0;
             const times = [];
-            const timer = setTimeout(() => { console.log('בדיקת דיבור, נעצר:', name); ws.close(); }, 90_000);
+            const timer = setTimeout(() => { console.log('בדיקת דיבור, נעצר:', name); ws.close(); }, 150_000);
             const send = (data) => ws.readyState === 1 && ws.send(JSON.stringify(data));
             ws.onclose = ({ code, reason }) => { clearTimeout(timer); console.log('בדיקת דיבור:', name, code === 1000 || code === 1005 ? '' : `${code} ${String(reason).slice(0, 160)}`, times.join(' | ')); resolve(); };
             ws.onerror = () => {};
@@ -145,22 +155,22 @@ export async function talkTest () {
                 heard += content?.inputTranscription?.text ?? '';
                 said += content?.outputTranscription?.text ?? '';
                 if (content?.modelTurn?.parts?.some((part) => part.inlineData) && ended && !first) first = Date.now();
-                if (content?.turnComplete && first) busy = false;
+                if (content?.turnComplete && first) { if (content.interactionStatus === 'IN_PROGRESS') fillers++; else busy = false; }
             };
             const run = async () => {
                 for (const [index, clip] of clips.entries()) {
-                    ended = first = 0; heard = said = ''; busy = true;
+                    ended = first = fillers = 0; heard = said = ''; busy = true;
                     const pcm = Buffer.from(clip.buffer, clip.byteOffset, clip.length * 2);
                     let next = Date.now();
                     const frame = async (chunk) => { send({ realtimeInput: { audio: { data: chunk.toString('base64'), mimeType: 'audio/pcm;rate=8000' } } }); next += 20; await pause(Math.max(0, next - Date.now())); };
                     for (let at = 0; at < pcm.length; at += 320) await frame(pcm.subarray(at, at + 320));
                     ended = Date.now();
                     let sent = false;
-                    while (busy && Date.now() - ended < 14_000) {
+                    while (busy && Date.now() - ended < 22_000) {
                         if (early && !sent && Date.now() - ended >= early) { sent = true; send({ realtimeInput: { audioStreamEnd: true } }); }
                         await frame(Buffer.alloc(320));
                     }
-                    times.push(`${first ? first - ended : 'אין תשובה'} "${heard.trim().slice(0, 40)}" -> "${said.trim().slice(0, 60)}"`);
+                    times.push(`${first ? first - ended : 'אין תשובה'} "${heard.trim().slice(0, 25)}" -> "${said.trim().slice(-110)}" סהכ ${Date.now() - ended} ביניים ${fillers}`);
                     for (let i = 0; i < 25; i++) await frame(Buffer.alloc(320));
                     void index;
                 }
