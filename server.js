@@ -678,6 +678,7 @@ app.listen(PORT, async () => {
         for (const item of found) console.log('עלות אפשרית:', item.text);
     }
     if (process.env.TOOLS_TEST === 'talk') await (await import('./selftest.js')).talkTest().catch((error) => console.log('בדיקת דיבור נכשלה:', error.message));
+    if (process.env.TOOLS_TEST === 'reliable') await (await import('./selftest.js')).reliableTest();
     if (process.env.TOOLS_TEST === 'code') {
         const { codeTest } = await import('./selftest.js');
         await codeTest();

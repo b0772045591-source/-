@@ -179,3 +179,51 @@ export async function talkTest () {
         });
     }
 }
+
+// TOOLS_TEST=reliable: האם כל מודל מפעיל את הכלי הנכון, פעם אחת, לפני שהוא אומר שבוצע. הכלים עצמם לא פועלים
+export async function reliableTest () {
+    const script = [['יש פה מישהו שמחפש טרמפ לירושלים?', 'notice_board'], ['תפתח לי קבוצת תהילים לרפואה, קוד 5566', 'tehillim_group'], ['תן לי שלושה פרקים בקבוצה 5566', 'tehillim_group'], ['סיימתי אותם', 'tehillim_group'], ['משה גולד חייב לי מאתיים שקל', 'my_debts'], ['הוא החזיר לי מאה', 'my_debts'], ['התחלתי לעבוד עכשיו', 'work_clock'], ['תעזור לי ללמוד מילים באנגלית, תוסיף apple זה תפוח', 'my_cards'], ['תדבר חזק יותר', 'remember_me'], ['תוסיף חלב לרשימת הקניות', 'my_lists'], ['גמרתי לעבוד', 'work_clock']];
+    const block = (s) => s.tools[0].functionDeclarations.forEach((item) => { item.behavior = 'BLOCKING'; });
+    const variants = [['gemini-3.8-live'], ['gemini-3.8-live', block], ['gemini-live-1'], ['gemini-live-1', block], ['gemini-4-live'], ['gemini-4-live', block]];
+    const runs = variants.flatMap((item) => [item, item]);
+    await Promise.all(runs.map(async ([model, change], index) => {
+        await new Promise((resolve) => setTimeout(resolve, index * 1500));
+        const name = `${model}${change ? ' BLOCKING' : ''}`;
+        const marks = [];
+        await new Promise((resolve) => {
+            const setup = liveSetup({ caller: '0000000000', own: true, profile: {}, turn: 0 });
+            setup.setup.model = `models/${model}`;
+            change?.(setup.setup);
+            const ws = new WebSocket(liveUrl());
+            ws.binaryType = 'arraybuffer';
+            let at = -1;
+            let used = [];
+            let said = '';
+            let wait;
+            const end = setTimeout(() => ws.close(), 300_000);
+            const next = () => {
+                if (at >= 0) { const count = used.filter((tool) => tool === script[at][1]).length; marks.push(count === 1 ? 'V' : `${script[at][0].slice(0, 22)}: ${count ? `${count} פעמים` : `לא הופעל, "${said.slice(0, 70)}"`}`); }
+                used = []; said = '';
+                if (++at >= script.length) return ws.close();
+                ws.send(JSON.stringify({ realtimeInput: { text: script[at][0] } }));
+                wait = setTimeout(next, 20_000);
+            };
+            ws.onopen = () => ws.send(JSON.stringify(setup));
+            ws.onerror = () => {};
+            ws.onclose = ({ code, reason }) => { clearTimeout(end); clearTimeout(wait); console.log('בדיקת אמינות:', name, code === 1000 || code === 1005 ? '' : `${code} ${String(reason).slice(0, 120)}`, marks.filter((mark) => mark === 'V').length, 'מתוך', marks.length, '|', marks.filter((mark) => mark !== 'V').join(' | ')); resolve(); };
+            ws.onmessage = ({ data }) => {
+                const message = JSON.parse(typeof data === 'string' ? data : Buffer.from(data).toString());
+                if (message.setupComplete) return next();
+                const calls = message.toolCall?.functionCalls;
+                if (calls) {
+                    clearTimeout(wait);
+                    used.push(...calls.map((call) => call.name));
+                    ws.send(JSON.stringify({ toolResponse: { functionResponses: calls.map((call) => ({ id: call.id, name: call.name, response: { result: { saved: true, done: true, notices: [], your_chapters: [1, 2, 3], next: 'אמור למתקשר את התוצאה' } } })) } }));
+                    wait = setTimeout(next, 12_000);
+                }
+                said += message.serverContent?.outputTranscription?.text ?? '';
+                if (message.serverContent?.turnComplete && said) { clearTimeout(wait); wait = setTimeout(next, 3500); }
+            };
+        });
+    }));
+}

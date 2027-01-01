@@ -19,7 +19,7 @@ const PASSWORD = (env.SIP_PASSWORD || '').trim();
 const KEY = (env.GEMINI_API_KEY || '').trim();
 const LIVE_URL = env.GEMINI_LIVE_URL || 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 // המודל הראשון הוא הטוב ביותר. אם גוגל לא פותחת איתו שיחה, עוברים לבא בתור, וחוזרים לראשון אחרי עשר דקות
-const LIVE_MODELS = (env.LIVE_MODEL || 'gemini-live-1,gemini-4-live,gemini-3.8-live').split(',').map((name) => name.trim()).filter(Boolean);
+const LIVE_MODELS = (env.LIVE_MODEL || 'gemini-3.8-live,gemini-live-1,gemini-4-live').split(',').map((name) => name.trim()).filter(Boolean);
 let modelAt = 0;
 let modelSince = 0;
 const liveModel = () => { if (modelAt && Date.now() - modelSince > 10 * 60_000) modelAt = 0; return LIVE_MODELS[modelAt]; };
@@ -772,12 +772,23 @@ class Call {
         }
     }
 
+    // המודל מפעיל לפעמים אותו כלי פעמיים ברצף. כל עוד המתקשר לא אמר דבר חדש, הפעולה מתבצעת פעם אחת
+    once (name, args) {
+        const key = `${name}${JSON.stringify(Object.entries(args ?? {}).sort())}`;
+        const last = this.done?.get(key);
+        if (last && last.words === this.lastWord && Date.now() - last.at < 15_000) return last.result;
+        const result = runTool(name, args, this.context);
+        (this.done ??= new Map()).set(key, { at: Date.now(), words: this.lastWord, result });
+        if (this.done.size > 50) this.done.delete(this.done.keys().next().value);
+        return result;
+    }
+
     async useTools (requests) {
         const ws = this.ws;
         this.working = (this.working ?? 0) + 1;
         this.workingSince = Date.now();
         const functionResponses = await Promise.all(requests.map(async ({ id, name, args }) => {
-            const response = await runTool(name, args, this.context);
+            const response = await this.once(name, args);
             this.tools.push(`${name}${response.error ? ' נכשל' : ''}`);
             // סיסמה שנאמרה בקול לא נשמרת בזיכרון השיחה
             if (name === 'yemot_login' && args?.password) this.history = this.history.filter((item) => item.who !== 'המתקשר');
