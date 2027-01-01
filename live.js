@@ -776,7 +776,7 @@ class Call {
     once (name, args) {
         const key = `${name}${JSON.stringify(Object.entries(args ?? {}).sort())}`;
         const last = this.done?.get(key);
-        if (last && last.words === this.lastWord && Date.now() - last.at < 15_000) return last.result;
+        if (last && (Date.now() - last.at < 4000 || (last.words === this.lastWord && Date.now() - last.at < 15_000))) return last.result;
         const result = runTool(name, args, this.context);
         (this.done ??= new Map()).set(key, { at: Date.now(), words: this.lastWord, result });
         if (this.done.size > 50) this.done.delete(this.done.keys().next().value);
