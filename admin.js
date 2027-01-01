@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 // הגדרת שלוחות בימות המשיח בשיחה: המתקשר נכנס עם מספר מערכת וסיסמה, ומאשר כל שינוי
 import { SetupError, YemotClient } from './yemot.js';
 import { recordAction, requireApi } from './control.js';
@@ -31,7 +32,10 @@ async function login ({ system_number: number, password }, context) {
         return { next: 'בקש מהמתקשר להקיש את סיסמת הניהול ובסופה סולמית, או לומר אותה. אל תפעיל את הכלי שוב עד שתתקבל' };
     }
     if (secret.length > 60) throw new Error('הסיסמה ארוכה מדי');
-    if (recent(`call:${context.caller}`, 24 * HOUR) >= 6 || recent(`system:${system}`, HOUR) >= 5 || recent('all', 24 * HOUR) >= 60) throw new Error('היו יותר מדי ניסיונות כניסה שגויים. אפשר לנסות שוב מאוחר יותר');
+    if (recent(`call:${context.caller}`, 24 * HOUR) >= 6 || recent(`system:${system}`, HOUR) >= 3 || recent('all', 24 * HOUR) >= 60) throw new Error('היו כמה ניסיונות כניסה שגויים ברצף, ועוד ניסיון עלול לנעול את המערכת אצל ימות המשיח. אפשר לנסות שוב בעוד שעה, ובינתיים כדאי לבדוק את הסיסמה');
+    // סיסמה שכבר נפסלה לא נשלחת שוב, כי כל ניסיון מקרב נעילה
+    const same = createHash('sha256').update(`${system}:${secret}`).digest('hex');
+    if (context.badLogins?.has(same)) { context.wantPassword = true; throw new Error('הסיסמה הזו כבר נבדקה עכשיו ונמצאה שגויה, ולכן לא ניסיתי אותה שוב. צריך סיסמה אחרת או מספר מערכת אחר'); }
     const client = new YemotClient(`${system}:${secret}`, context.api);
     try {
         await client.token();
@@ -39,10 +43,12 @@ async function login ({ system_number: number, password }, context) {
         if (!(error instanceof SetupError)) throw error;
         if (error.wrongPassword) {
             for (const key of [`call:${context.caller}`, `system:${system}`, 'all']) failed(key);
+            (context.badLogins ??= new Set()).add(same);
             context.managerCode = false;
             context.wantPassword = true;
             throw new Error('מספר המערכת או הסיסמה שגויים. אפשר להקיש שוב את הסיסמה וסולמית');
         }
+        if (/bruteforce|locked/i.test(error.detail)) { for (let i = 0; i < 3; i++) failed(`system:${system}`); throw new Error('ימות המשיח נעלה זמנית את הכניסה למערכת הזו, כי היו כמה סיסמאות שגויות ברצף. אין לנסות שוב עכשיו. הנעילה היא אצלם, ואפשר לנסות שוב בעוד שעה'); }
         throw new Error(`ימות המשיח לא אישרה את הכניסה: ${error.detail}. ייתכן שהמערכת חסומה לכניסה מבחוץ או דורשת אימות נוסף`);
     }
     // אם מחכים גם לקוד ניהול, ההקשה הבאה היא הקוד ואסור שתישלח לגוגל

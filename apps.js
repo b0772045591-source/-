@@ -60,7 +60,7 @@ export function clock (date = new Date()) {
     return { hour: Number(parts.hour), minute: Number(parts.minute), weekday: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(parts.weekday) + 1, date: `${parts.year}-${parts.month}-${parts.day}` };
 }
 
-const badText = (text) => /undefined|\[object|\bNaN\b|\bnull\b/.test(text) ? `בטקסט "${text.slice(0, 80)}" מופיע ערך חסר` : !/[א-ת\d]/.test(text) ? 'טקסט ריק או בלי עברית' : null;
+const badText = (text) => /undefined|\[object|\bNaN\b|\bnull\b/.test(text) ? `בטקסט "${text.slice(0, 80)}" מופיע ערך חסר` : !/[א-ת\d]/.test(text) ? `הטקסט להקראה "${text.slice(0, 40)}" ריק או בלי אותיות בעברית. לפני כל הקראה בדוק שיש בו תוכן` : null;
 
 // פעולות על הנתונים, משותפות לבדיקה ולשיחה אמיתית
 function dataAction (data, name, [key, value]) {
