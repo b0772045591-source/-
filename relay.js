@@ -73,8 +73,18 @@ export async function scanCommands (client = own) {
         return found;
     } catch (error) { console.log(`שלוחת הפקודות ${FOLDER} לא נקראה:`, clean(error.message)); return 0; } finally { scanning = false; }
 }
+// השלוחה נוצרת רק אם היא פנויה לגמרי. מי שמתקשר אליה מגיע לשיחה החיה, ושם אפשר גם לומר פקודה
+export async function prepareFolder (client = own) {
+    if (!FOLDER) return false;
+    const what = `ivr2:/${FOLDER}/ext.ini`;
+    if ((await client.read(what))?.trim()) return false;
+    await client.command('UpdateExtension', { path: `ivr2:/${FOLDER}`, type: 'go_to_folder', title: 'פקודות לקלוד', go_to_folder: `/${env.LIVE_EXT || '998'}` });
+    console.log(`שלוחת הפקודות ${FOLDER} נוצרה:`, clean((await client.read(what)) ?? 'לא נקראה'));
+    return true;
+}
 export async function startRelay () {
     if (!own) return;
+    await prepareFolder().catch((error) => console.log(`שלוחת הפקודות ${FOLDER} לא נוצרה:`, clean(error.message)));
     await scanCommands();
     setInterval(scanCommands, 10 * 60_000).unref();
 }
