@@ -32,7 +32,7 @@ async function login ({ system_number: number, password }, context) {
         return { next: 'בקש מהמתקשר להקיש את סיסמת הניהול ובסופה סולמית, או לומר אותה. אל תפעיל את הכלי שוב עד שתתקבל' };
     }
     if (secret.length > 60) throw new Error('הסיסמה ארוכה מדי');
-    if (recent(`call:${context.caller}`, 24 * HOUR) >= 6 || recent(`system:${system}`, HOUR) >= 3 || recent('all', 24 * HOUR) >= 60) throw new Error('היו כמה ניסיונות כניסה שגויים ברצף, ועוד ניסיון עלול לנעול את המערכת אצל ימות המשיח. אפשר לנסות שוב בעוד שעה, ובינתיים כדאי לבדוק את הסיסמה');
+    if (recent(`call:${context.caller}`, 24 * HOUR) >= 6 || recent(`system:${system}`, HOUR) >= 2 || recent('all', 24 * HOUR) >= 60) throw new Error('היו כמה ניסיונות כניסה שגויים ברצף, ועוד ניסיון עלול לנעול את המערכת אצל ימות המשיח. אפשר לנסות שוב בעוד שעה, ובינתיים כדאי לבדוק את הסיסמה');
     // סיסמה שכבר נפסלה לא נשלחת שוב, כי כל ניסיון מקרב נעילה
     const same = createHash('sha256').update(`${system}:${secret}`).digest('hex');
     if (context.badLogins?.has(same)) { context.wantPassword = true; throw new Error('הסיסמה הזו כבר נבדקה עכשיו ונמצאה שגויה, ולכן לא ניסיתי אותה שוב. צריך סיסמה אחרת או מספר מערכת אחר'); }
