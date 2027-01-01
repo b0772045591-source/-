@@ -333,6 +333,7 @@ export async function recordAction (context, what) {
     } catch (error) { console.error('[ניהול] רישום הפעולה נכשל:', clean(error.message)); }
 }
 const isMain = (context) => manager(context) && digits(context.caller) === MAIN;
+export const mainManager = (context) => Boolean(isMain(context));
 const news = () => state.log.filter((item) => item.by !== MAIN && (item.at ?? 0) > (Number(state.seen.main) || 0));
 
 async function confirm (args, context) {
@@ -1017,7 +1018,7 @@ export function controlGuide (context) {
 }
 
 export function managerGreeting (context) {
-    if (manager(context)) return 'אחרי המילה שלום אמור גם: ' + (isMain(context) ? 'זיהיתי שאתה המנהל הראשי, ואפשר לבקש ממני גם פעולות ניהול.' : 'זיהיתי שאתה מנהל הקו, ואפשר לבקש ממני גם פעולות ניהול.') + (isMain(context) && news().length ? ` הוסף: מנהלים אחרים ביצעו ${news().length === 1 ? 'פעולה אחת' : `${news().length} פעולות`} מאז שבדקת, ואפשר לשמוע מה.` : '') + (inbox.length ? ` הוסף: מחכות לך ${inbox.length === 1 ? 'הודעה אחת' : `${inbox.length} הודעות`} ממתקשרים.` : '') + greetingNotes.map((note) => note()).filter(Boolean).map((note) => ` הוסף: ${note}.`).join('');
+    if (manager(context)) return 'אחרי המילה שלום אמור גם: ' + (isMain(context) ? 'זיהיתי שאתה המנהל הראשי, ואפשר לבקש ממני גם פעולות ניהול.' : 'זיהיתי שאתה מנהל הקו, ואפשר לבקש ממני גם פעולות ניהול.') + (isMain(context) && news().length ? ` הוסף: מנהלים אחרים ביצעו ${news().length === 1 ? 'פעולה אחת' : `${news().length} פעולות`} מאז שבדקת, ואפשר לשמוע מה.` : '') + (inbox.length ? ` הוסף: מחכות לך ${inbox.length === 1 ? 'הודעה אחת' : `${inbox.length} הודעות`} ממתקשרים.` : '') + greetingNotes.map((note) => note(context)).filter(Boolean).map((note) => ` הוסף: ${note}.`).join('');
     const text = [ADMINS.size && context.own && state.set.greeting && `אמור את ברכת הקו: ${state.set.greeting}`, ADMINS.size && context.own && state.set.new_callers && !context.profile?.seen && `אמור למתקשר החדש: ${state.set.new_callers}`, ADMINS.size && context.own && lineOfDay() && `אמור את המשפט היומי: ${lineOfDay()}`, noticeFor(context) && `מסור את הודעת מנהל הקו: ${noticeFor(context)}`].filter(Boolean);
     return text.length ? `לפני השאלה במה אוכל לעזור, ${text.join('. ואחריה ')}` : '';
 }

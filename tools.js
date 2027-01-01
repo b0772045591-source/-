@@ -12,6 +12,7 @@ import { mediaDeclarations, mediaGuide, mediaHandlers } from './media.js';
 import { isVoice, voiceList } from './voices.js';
 import { webSearch } from './search.js';
 import { clean } from './yemot.js';
+import { relayDeclarations, relayGuide, relayHandlers } from './relay.js';
 import { controlDeclarations, controlGuide, controlHandlers, featureOff, useControlKit } from './control.js';
 
 // הכלים שהעוזר יכול להפעיל בזמן שיחה: שעה ותאריך, מזג אוויר, זמני היום, אוטובוסים והשארת הודעה
@@ -239,7 +240,7 @@ export function declarations (context) {
     list.push(fn('web_search', 'חיפוש באינטרנט: חדשות, מחירים, טלפונים ושעות של עסקים ומוסדות, וכל מידע עדכני או שאינך בטוח בו', { query: param('מה לחפש, כשאלה מלאה וברורה בעברית, כולל מקום או תאריך אם נאמרו'), news: param('true רק כשמבקשים חדשות מהימים האחרונים', 'BOOLEAN') }, ['query']));
     if (context.mail) list.push(fn('leave_message', 'שולח למייל של בעל הקו הודעה שהמתקשר השאיר. להפעיל רק אחרי שהמתקשר אישר את הנוסח', { name: param('שם המתקשר'), phone: param('מספר לחזרה, אם מסר'), message: param('תוכן ההודעה, מלא ומדויק') }, ['message']));
     list.push(fn('set_voice', 'מחליף את הקול של העוזר בשיחה', { voice: param('שם הקול באנגלית מתוך רשימת הקולות') }, ['voice']));
-    const all = [...controlDeclarations(fn, param, context), ...list, ...profileDeclarations(fn, param), ...moreDeclarations(fn, param), ...plusDeclarations(fn, param), ...personalDeclarations(fn, param), ...communityDeclarations(fn, param, context), ...extraDeclarations(fn, param), ...callDeclarations(fn, param), ...adminDeclarations(fn, param), ...manageDeclarations(fn, param), ...flowDeclarations(fn, param, context), ...mediaDeclarations(fn, param)];
+    const all = [...controlDeclarations(fn, param, context), ...relayDeclarations(fn, param, context), ...list, ...profileDeclarations(fn, param), ...moreDeclarations(fn, param), ...plusDeclarations(fn, param), ...personalDeclarations(fn, param), ...communityDeclarations(fn, param, context), ...extraDeclarations(fn, param), ...callDeclarations(fn, param), ...adminDeclarations(fn, param), ...manageDeclarations(fn, param), ...flowDeclarations(fn, param, context), ...mediaDeclarations(fn, param)];
     return all.filter(({ name }) => !turnedOff(name, context));
 }
 
@@ -252,6 +253,7 @@ export function toolGuide (context) {
 בזמני היום ציין שהם לפי חישוב, ושלמעשה יש לבדוק בלוח מקומי.
 ${context.mail ? 'אם המתקשר רוצה להשאיר הודעה לבעל הקו: שאל לשמו ומה ההודעה, חזור עליה בקצרה, ורק אחרי אישור שלו הפעל את leave_message. אמור שההודעה תישלח במייל יחד עם המספר שממנו התקשר.' : 'אין אפשרות להשאיר כאן הודעה לבעל הקו, כי הוא עוד לא חיבר תיבת מייל.'}
 ${controlGuide(context)}
+${relayGuide(context)}
 ${profileGuide(context)}
 ${extraGuide()}
 ${moreGuide()}
@@ -271,7 +273,7 @@ useKit({ getJson, findPlace });
 useControlKit({ getJson, findPlace });
 useMoreKit({ getJson, findPlace, search: (query, context) => runTool('web_search', { query }, context) });
 usePlusKit({ getJson, findPlace });
-const handlers = { get_time: () => now(), get_weather: weather, get_zmanim: zmanim, get_bus_arrivals: bus, leave_message: leaveMessage, web_search: webSearch, ...adminHandlers, set_voice: setVoice, ...profileHandlers, ...moreHandlers, ...plusHandlers, ...personalHandlers, ...communityHandlers, ...manageHandlers, ...extraHandlers, ...callHandlers, ...flowHandlers, ...mediaHandlers, ...controlHandlers };
+const handlers = { get_time: () => now(), get_weather: weather, get_zmanim: zmanim, get_bus_arrivals: bus, leave_message: leaveMessage, web_search: webSearch, ...adminHandlers, set_voice: setVoice, ...profileHandlers, ...moreHandlers, ...plusHandlers, ...personalHandlers, ...communityHandlers, ...manageHandlers, ...extraHandlers, ...callHandlers, ...flowHandlers, ...mediaHandlers, ...controlHandlers, ...relayHandlers };
 
 // אפשרויות שמנהל הקו יכול לכבות למתקשרים
 const GROUPS = { search: ['web_search'], media: Object.keys(mediaHandlers), setup: Object.keys({ ...adminHandlers, ...manageHandlers, ...flowHandlers }), calls: Object.keys(callHandlers) };

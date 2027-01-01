@@ -18,7 +18,15 @@ const USER = (env.SIP_USERNAME || '').trim();
 const PASSWORD = (env.SIP_PASSWORD || '').trim();
 const KEY = (env.GEMINI_API_KEY || '').trim();
 const LIVE_URL = env.GEMINI_LIVE_URL || 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
-const MODEL = env.LIVE_MODEL || 'gemini-3.8-live';
+// המודל הראשון הוא הטוב ביותר. אם גוגל לא פותחת איתו שיחה, עוברים לבא בתור, וחוזרים לראשון אחרי עשר דקות
+const LIVE_MODELS = (env.LIVE_MODEL || 'gemini-live-1,gemini-4-live,gemini-3.8-live').split(',').map((name) => name.trim()).filter(Boolean);
+let modelAt = 0;
+let modelSince = 0;
+const liveModel = () => { if (modelAt && Date.now() - modelSince > 10 * 60_000) modelAt = 0; return LIVE_MODELS[modelAt]; };
+export function nextModel (failed) {
+    if (failed === LIVE_MODELS[modelAt]) { modelAt = (modelAt + 1) % LIVE_MODELS.length; modelSince = Date.now(); }
+    return LIVE_MODELS[modelAt];
+}
 const VOICE = env.GEMINI_VOICE || 'Charon';
 const MAX_CALLS = num('LIVE_MAX_CALLS', 3); // שיחות במקביל על המפתח של בעל השרת
 const MAX_ALL_CALLS = num('LIVE_MAX_ALL_CALLS', 5); // כל השיחות בשרת
@@ -37,6 +45,7 @@ const VOCABULARY = ['כן', 'לא', 'שלוחה', 'שלוחות', 'ימות המ
 
 const SYSTEM = `אתה עוזר קולי בשיחת טלפון חיה בעברית. דבר בעברית טבעית וברורה, בקצרה, בדרך כלל משפט עד שלושה.
 דבר כמו חבר טוב: חם, זורם ובגובה העיניים, במילים של יום יום ולא בשפה של מוקד שירות. התעניין באמת, שמח בשמחתו, עודד כשקשה, ומותר הומור עדין ונקי. פנה בשמו לפעמים אם הוא ידוע. דבר כמו בשיחה אמיתית: ענה קודם על מה ששאלו, במשפט אחד או שניים, והוסף פרטים רק אם מבקשים. שאלה אחת בכל פעם. אל תסיים כל תשובה בשאלה או בהצעה, ואל תחזור על דברי המתקשר לפני התשובה. גוון את המילים, ואל תפתח תמיד באותה מילה. זכור מה כבר נאמר בשיחה, ואל תשאל עליו שוב. כשהמתקשר אומר רק "כן", "אהה" או "הבנתי" באמצע ההסבר, המשך. בלי חנופה, בלי לחזור על "איך אפשר לעזור" ובלי להתנצל שוב ושוב. חבר טוב גם אומר את האמת, ואומר כשהוא לא בטוח. אתה בינה מלאכותית ולא אדם, ואל תטען אחרת. אם מישהו במצוקה, הקשב לו ועודד אותו לדבר עם אדם קרוב או איש מקצוע.
+אתה העוזר החכם של חברת הטכנולוגיה סטאר, וכך אתה מציג את עצמך כששואלים מי אתה או איך קוראים לך. אתה בינה מלאכותית ולא אדם, ואם שואלים אמור זאת.
 אם שואלים מי פתח, פיתח, הקים או יצר אותך: חברת הטכנולוגיה סטאר פיתחה אותך. אם שואלים על איזה מודל או טכנולוגיה אתה פועל: המודל הקולי הוא ג'מיני של גוגל. אל תמציא פרטים נוספים על החברה.
 המתקשר יכול לקטוע אותך. כשזה קורה, הקשב וענה למה שאמר עכשיו. אל תקריא כתובות, סימנים או רשימות ארוכות.
 המאזינים שומרי תורה ומצוות. דבר בשפה נקייה ומכובדת, אל תפסוק הלכה והפנה לרב מוסמך. בענייני רפואה הפנה לרופא.
@@ -650,17 +659,20 @@ class Call {
     connect () {
         const ws = new WebSocket(`${LIVE_URL}?key=${this.sip.key}`);
         this.ws = ws;
+        const model = liveModel();
+        let opened = false;
         ws.binaryType = 'arraybuffer';
         ws.onopen = () => ws.send(JSON.stringify(liveSetup(this.context, this.history)));
         ws.onmessage = ({ data }) => {
             if (this.ws !== ws) return;
-            try { this.answerAudio(JSON.parse(typeof data === 'string' ? data : Buffer.from(data).toString())); } catch (error) { log('הודעה לא תקינה:', error.message); }
+            try { const message = JSON.parse(typeof data === 'string' ? data : Buffer.from(data).toString()); if (message.setupComplete) opened = true; this.answerAudio(message); } catch (error) { log('הודעה לא תקינה:', error.message); }
         };
         ws.onerror = () => {};
         ws.onclose = (event) => {
             if (this.ended || this.ws !== ws) return;
             this.ready = false; // מה שנאמר עד החיבור החדש נשמר ומושלם
             log('Gemini סגר את החיבור:', event.code, event.reason || '');
+            if (!opened && (this.otherModels = (this.otherModels ?? 0) + 1) < LIVE_MODELS.length) { log(`${model} לא זמין, עובר אל`, nextModel(model)); return this.connect(); }
             // נפילה באמצע שיחה: מתחברים שוב וממשיכים מאותו מקום
             this.drops = (this.drops ?? []).filter((time) => Date.now() - time < 60_000);
             if (!this.turns || this.finishing || this.drops.length >= 3) return this.end('Gemini סגר את החיבור', true);
@@ -916,7 +928,7 @@ export const liveUrl = () => `${LIVE_URL}?key=${KEY}`;
 export function liveSetup (context, history = []) {
     const past = history.length ? `\n\nהשיחה עד עכשיו, לצורך המשך בלבד:\n${history.map((item) => `${item.who}: ${item.text}`).join('\n').slice(-9000)}` : '';
     return { setup: {
-        model: `models/${MODEL}`,
+        model: `models/${liveModel()}`,
         generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: context.voice && VOICES[context.voice] ? context.voice : VOICE } } } },
         systemInstruction: { parts: [{ text: `${SYSTEM}\n${toolGuide(context)}${past}` }] },
         tools: [{ functionDeclarations: declarations(context) }],
@@ -934,7 +946,7 @@ export function checkLive () {
         const finish = (text) => { clearTimeout(timer); ws.onclose = null; try { ws.close(); } catch {} resolve(text); };
         const timer = setTimeout(() => finish('נכשלה: אין תשובה'), 15_000);
         ws.onopen = () => ws.send(JSON.stringify(liveSetup({ caller: '0', turn: 0 })));
-        ws.onmessage = ({ data }) => { if (/setupComplete/.test(typeof data === 'string' ? data : Buffer.from(data).toString())) finish('הצליחה'); };
+        ws.onmessage = ({ data }) => { if (/setupComplete/.test(typeof data === 'string' ? data : Buffer.from(data).toString())) finish(`הצליחה, ${liveModel()}`); };
         ws.onerror = () => {};
         ws.onclose = ({ code, reason }) => finish(`נכשלה: ${code} ${clean(reason ?? '')}`);
     });

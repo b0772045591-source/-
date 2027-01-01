@@ -5,9 +5,9 @@ import { toPhone, trim } from './audio.js';
 const env = process.env;
 const API = env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta';
 const KEY = env.GEMINI_API_KEY || '';
-const MODELS = (env.WRITER_MODELS || 'gemini-3.8-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite').split(',').map((name) => name.trim()).filter(Boolean);
+const MODELS = (env.WRITER_MODELS || 'gemini-helium,gemini-3.8-flash,gemini-4-hydrogen,gemini-3.5-flash-lite,gemini-3.1-flash-lite').split(',').map((name) => name.trim()).filter(Boolean);
 const LIVE_URL = env.GEMINI_LIVE_URL || 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
-const LIVE_MODEL = env.LIVE_MODEL || 'gemini-3.8-live';
+const LIVE_MODEL = env.READER_MODEL || 'gemini-3.8-live';
 
 // מודל שהמכסה שלו נגמרה נח, כדי שלא נבזבז עליו זמן בכל בקשה. אם כולם נחים, מנסים בכל זאת
 const resting = new Map();
@@ -64,7 +64,7 @@ export function writeJson (system, request, schema, totalMs = 90_000) {
                 }
             );
         };
-        const more = setInterval(start, 4000);
+        const more = setInterval(start, totalMs > 60_000 ? 9000 : 5000);
         const timer = setTimeout(() => finish(new Error('הכתיבה נכשלה: השירות עמוס')), totalMs);
         start();
     });
