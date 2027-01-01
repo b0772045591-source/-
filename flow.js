@@ -109,7 +109,7 @@ export function readFlow (values) {
 export async function design (description) {
     let request = description;
     for (let attempt = 0; attempt < 3; attempt++) {
-        const plan = await writeJson(WRITER, request, SCHEMA, 60_000);
+        const plan = await writeJson(WRITER, request, SCHEMA, 60_000, true);
         if (!plan.possible) return plan;
         try { return { ...plan, flow: checkFlow(compact(plan)) }; } catch (error) {
             console.error('[שלוחת API] תכנון לא תקין:', clean(error.message));

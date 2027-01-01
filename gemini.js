@@ -6,6 +6,8 @@ const env = process.env;
 const API = env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta';
 const KEY = env.GEMINI_API_KEY || '';
 const MODELS = (env.WRITER_MODELS || 'gemini-helium,gemini-3.8-flash,gemini-4-hydrogen,gemini-3.5-flash-lite,gemini-3.1-flash-lite').split(',').map((name) => name.trim()).filter(Boolean);
+// המכסה החינמית של המודלים החזקים קטנה, ולכן הם שמורים לכתיבת קוד ולבניית שלוחות
+const LIGHT_MODELS = (env.LIGHT_MODELS || 'gemini-3.5-flash-lite,gemini-3.6-flash,gemini-3.1-flash-lite,gemini-3.8-flash').split(',').map((name) => name.trim()).filter(Boolean);
 const LIVE_URL = env.GEMINI_LIVE_URL || 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 const LIVE_MODEL = env.READER_MODEL || 'gemini-3.8-live';
 
@@ -40,7 +42,8 @@ async function writeWith (model, system, request, schema, signal) {
 }
 
 // המודלים מתחרים: כל כמה שניות מצטרף עוד אחד, וכשאחד עמוס מנסים שוב עד שנגמר הזמן
-export function writeJson (system, request, schema, totalMs = 90_000) {
+export function writeJson (system, request, schema, totalMs = 90_000, strong = false) {
+    const list = strong ? MODELS : LIGHT_MODELS;
     return new Promise((resolve, reject) => {
         const stop = new AbortController();
         const tried = {};
@@ -48,8 +51,8 @@ export function writeJson (system, request, schema, totalMs = 90_000) {
         let running = 0;
         const finish = (error, value) => { clearInterval(more); clearTimeout(timer); stop.abort(); if (error) reject(error); else resolve(value); };
         const start = () => {
-            if (stop.signal.aborted || running >= MODELS.length) return;
-            const models = awakeOnly(MODELS);
+            if (stop.signal.aborted || running >= list.length) return;
+            const models = awakeOnly(list);
             const model = models[turn++ % models.length];
             running++;
             writeWith(model, system, request, schema, AbortSignal.any([stop.signal, AbortSignal.timeout(40_000)])).then(
@@ -60,11 +63,11 @@ export function writeJson (system, request, schema, totalMs = 90_000) {
                     if (stop.signal.aborted) return;
                     if (!tried[model]) console.error(`[כתיבה] ${model}:`, clean(error.message));
                     tried[model] = true;
-                    setTimeout(start, turn < MODELS.length ? 0 : 1500);
+                    setTimeout(start, turn < list.length ? 0 : 1500);
                 }
             );
         };
-        const more = setInterval(start, totalMs > 60_000 ? 9000 : 5000);
+        const more = setInterval(start, strong ? 9000 : 5000);
         const timer = setTimeout(() => finish(new Error('הכתיבה נכשלה: השירות עמוס')), totalMs);
         start();
     });

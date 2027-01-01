@@ -15,7 +15,7 @@ import { YemotRouter } from 'yemot-router2';
 
 const { GEMINI_API_KEY, LINE_SECRET, ALLOWED_PHONES = '' } = process.env;
 // המודל הראשון הוא ברירת המחדל. הבאים בתור משמשים אם הוא עמוס או שהמכסה שלו נגמרה
-const MODELS = (process.env.GEMINI_MODELS || 'gemini-helium,gemini-3.5-flash-lite,gemini-3.8-flash,gemini-3.1-flash-lite')
+const MODELS = (process.env.GEMINI_MODELS || 'gemini-3.5-flash-lite,gemini-3.6-flash,gemini-3.8-flash,gemini-3.1-flash-lite')
     .split(',').map((m) => m.trim()).filter(Boolean);
 const PORT = process.env.PORT || 3000;
 const ANSWER_TIMEOUT_MS = Number(process.env.ANSWER_TIMEOUT_MS) || 20_000;

@@ -131,7 +131,7 @@ ${DOCS}
 אם הכול תקין החזר ok=true ו-code ריק. אחרת ok=false, ב-problems רשימה קצרה, וב-code הקוד המלא המתוקן, בלי לשנות דבר אחר.`;
 async function review (description, app, options) {
     try {
-        const reply = await writeJson(REVIEWER, `הבקשה:\n${description}\n\nהקוד:\n${app.code}`, { type: 'OBJECT', properties: { ok: { type: 'BOOLEAN' }, problems: STRING, code: STRING }, required: ['ok', 'problems', 'code'] }, 45_000);
+        const reply = await writeJson(REVIEWER, `הבקשה:\n${description}\n\nהקוד:\n${app.code}`, { type: 'OBJECT', properties: { ok: { type: 'BOOLEAN' }, problems: STRING, code: STRING }, required: ['ok', 'problems', 'code'] }, 45_000, true);
         const code = String(reply.code ?? '').replace(/^\s*```\w*\n?|```\s*$/g, '').trim();
         if (reply.ok || !code) return;
         await rehearse(code, options);
@@ -144,7 +144,7 @@ export async function writeApp (description, previous, options) {
     const base = previous ? `זה הקוד הנוכחי של השלוחה "${previous.title}":\n${previous.code}\n\nשנה אותו לפי הבקשה, ושמור על כל השאר ועל שמות המפתחות ב-store:\n${description}` : description;
     let request = base;
     for (let attempt = 1; attempt <= 4; attempt++) {
-        const app = await writeJson(WRITER, request, SCHEMA, 90_000);
+        const app = await writeJson(WRITER, request, SCHEMA, 90_000, true);
         if (!app.possible) return app;
         app.code = String(app.code ?? '').replace(/^\s*```\w*\n?|```\s*$/g, '').trim();
         try {
